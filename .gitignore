@@ -28,3 +28,4 @@ public/webstra-snapshot.json
 GOOGLE_SHEETS_ACCESS.md
 run-sheets-agent.ps1
 scripts/generate-webstra-snapshot.mjs
+.vercel
