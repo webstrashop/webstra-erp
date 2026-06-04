@@ -1,3 +1,8 @@
+﻿function json(payload) {
+  return ContentService
+    .createTextOutput(JSON.stringify(payload))
+    .setMimeType(ContentService.MimeType.JSON)
+}
 const SPREADSHEET_ID = '1mhJah7EfRh6yyMGoXjQerjQjkF-HTycDY7dtXlsapNg'
 
 const TABLES = {
@@ -374,8 +379,4 @@ function formatInr(value) {
   return `Rs. ${Number(value || 0).toLocaleString('en-IN')}`
 }
 
-function json(payload) {
-  return ContentService
-    .createTextOutput(JSON.stringify(payload))
-    .setMimeType(ContentService.MimeType.JSON)
-}
+
