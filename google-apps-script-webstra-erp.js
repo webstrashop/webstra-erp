@@ -16,6 +16,7 @@ const HEADERS = {
 
 function doGet(e) {
   const action = e.parameter.action || 'export'
+  if (action === 'portalState') return json({ ok: true, data: getPortalState() })
   if (action !== 'export') return json({ ok: false, error: 'Unknown action' })
   return json(exportScoped(e.parameter.token || ''))
 }
@@ -25,6 +26,11 @@ function doPost(e) {
   const action = body.action
   const payload = body.payload || {}
 
+  if (action === 'portalLogin') return json(portalLogin(payload.username, payload.password))
+  if (action === 'savePortalState') return json(savePortalState(payload))
+  if (['createClient', 'createMeeting', 'createLead', 'updateLead', 'createAssetRequest', 'submitAssetRequest'].indexOf(action) >= 0) {
+    return json(savePortalState(payload))
+  }
   if (action === 'login') return json(login(payload.email, payload.password))
 
   const session = requireSession(payload.token || body.token || '')
@@ -35,6 +41,100 @@ function doPost(e) {
   if (action === 'markNotificationsRead') return json(markNotificationsRead(session))
 
   return json({ ok: false, error: 'Unknown action' })
+}
+
+function portalLogin(username, password) {
+  if (String(username || '').trim() === 'admin@gmail.com' && String(password || '') === 'Admin123') {
+    return { ok: true, session: { role: 'Admin', username: 'admin@gmail.com' } }
+  }
+  const state = getPortalState()
+  const client = (state.clients || []).find(function(item) {
+    return String(item.username || '') === String(username || '') && String(item.password || '') === String(password || '')
+  })
+  if (!client) return { ok: false, error: 'Invalid login credentials.' }
+  return { ok: true, session: { role: 'Client', username: client.username, clientId: client.id } }
+}
+
+function getPortalState() {
+  const sheet = ensureSheet('PortalState', ['key', 'json', 'updatedAt'])
+  const values = sheet.getDataRange().getValues()
+  for (var i = 1; i < values.length; i++) {
+    if (values[i][0] === 'state' && values[i][1]) {
+      try {
+        return JSON.parse(values[i][1])
+      } catch (err) {
+        return defaultPortalState()
+      }
+    }
+  }
+  const initial = defaultPortalState()
+  savePortalState(initial)
+  return initial
+}
+
+function savePortalState(state) {
+  const sheet = ensureSheet('PortalState', ['key', 'json', 'updatedAt'])
+  const jsonText = JSON.stringify(state)
+  const values = sheet.getDataRange().getValues()
+  var targetRow = -1
+  for (var i = 1; i < values.length; i++) {
+    if (values[i][0] === 'state') targetRow = i + 1
+  }
+  if (targetRow > 0) sheet.getRange(targetRow, 1, 1, 3).setValues([['state', jsonText, new Date().toISOString()]])
+  else sheet.appendRow(['state', jsonText, new Date().toISOString()])
+  return { ok: true, data: state }
+}
+
+function defaultPortalState() {
+  return {
+    clients: [
+      {
+        id: 'newell',
+        name: 'Newell Interiors',
+        username: 'newell',
+        password: 'newell123',
+        phone: '9916266133',
+        website: 'https://newellinteriors.com',
+        project: 'Website build',
+        status: 'Requirements',
+        portalNote: 'Upload logo, brand references, and website copy.'
+      }
+    ],
+    meetings: [
+      {
+        id: 'meeting-newell',
+        clientName: 'Newell Interiors',
+        phone: '9916266133',
+        meetLink: 'https://meet.google.com/qhg-rmmr-tbq',
+        website: 'https://newellinteriors.com',
+        notes: 'Needs advance and requirement confirmation.',
+        date: '2026-04-15'
+      }
+    ],
+    leads: [
+      {
+        id: 'lead-newell',
+        name: 'Newell Interiors',
+        phone: '9916266133',
+        website: 'https://newellinteriors.com',
+        stage: 'Requirements',
+        requirements: 'Premium website, portfolio sections, contact CTA, fast delivery.',
+        clientId: 'newell'
+      }
+    ],
+    assetRequests: [
+      {
+        id: 'asset-logo-newell',
+        clientId: 'newell',
+        kind: 'Logo',
+        title: 'Upload logo',
+        instructions: 'Please upload your final logo file or share a Drive link.',
+        status: 'Requested',
+        responseText: '',
+        fileName: ''
+      }
+    ]
+  }
 }
 
 function login(email, password) {
