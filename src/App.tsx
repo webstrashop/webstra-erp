@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react'
 import './index.css'
+import { readSupabaseState, saveSupabaseState } from './supabasePortal'
 
 const ENDPOINT = import.meta.env.VITE_WEBSTRA_SHEETS_ENDPOINT ?? ''
 const STORAGE_KEY = 'webstra-focused-erp'
@@ -259,6 +260,16 @@ async function readPortalState() {
   return response.json()
 }
 
+async function readBackendState() {
+  const supabaseState = await readSupabaseState<AppData>().catch(() => null)
+  if (supabaseState?.clients?.length) return supabaseState
+
+  const sheetsState = await readPortalState().catch(() => null)
+  if (sheetsState?.ok && sheetsState.data?.clients?.length) return sheetsState.data as AppData
+
+  return null
+}
+
 function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [data, setData] = useState<AppData>(() => loadData())
@@ -280,9 +291,9 @@ function App() {
   }, [])
 
   useEffect(() => {
-    readPortalState()
+    readBackendState()
       .then((result) => {
-        if (result?.ok && result.data?.clients?.length) setData(result.data)
+        if (result?.clients?.length) setData(result)
       })
       .catch(() => null)
   }, [])
@@ -293,6 +304,7 @@ function App() {
 
   async function saveData(next: AppData, action = 'savePortalState') {
     setData(next)
+    await saveSupabaseState(next).catch(() => null)
     await postToSheets(action, next).catch(() => null)
   }
 
