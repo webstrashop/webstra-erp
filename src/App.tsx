@@ -28,6 +28,7 @@ const ENDPOINT = import.meta.env.VITE_WEBSTRA_SHEETS_ENDPOINT ?? ''
 const STORAGE_KEY = 'webstra-focused-erp'
 const UPI_ID = 'gatikgoyal23-1@oksbi'
 const GA_MEASUREMENT_ID = 'G-VKS2FSDLN3'
+const AI_ENDPOINT = import.meta.env.VITE_AI_ENDPOINT ?? ''
 
 type Role = 'Admin' | 'Client'
 type LeadStage = 'New' | 'Contacted' | 'Meeting Booked' | 'Requirements' | 'Proposal' | 'Won' | 'Lost'
@@ -233,6 +234,14 @@ function buildAiContext(data: AppData) {
       status: request.status,
     })),
   }
+}
+
+function aiEndpoint() {
+  if (AI_ENDPOINT) return AI_ENDPOINT
+  if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+    return 'https://webstra-erp.vercel.app/api/ai'
+  }
+  return '/api/ai'
 }
 
 function loadData(): AppData {
@@ -1007,15 +1016,17 @@ function AiAssistant({ data }: { data: AppData }) {
     setInput('')
     setThinking(true)
     try {
-      const response = await fetch('/api/ai', {
+      const response = await fetch(aiEndpoint(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: scrubAiText(prompt), context: buildAiContext(data) }),
       })
+      if (!response.ok) throw new Error(`AI returned ${response.status}`)
       const result = await response.json()
       setMessages((current) => [...current, { id: `ai-${Date.now()}`, role: 'assistant', text: result.answer || 'No answer returned.' }])
-    } catch {
-      setMessages((current) => [...current, { id: `ai-${Date.now()}`, role: 'assistant', text: 'AI is not connected right now, but the chat UI is ready.' }])
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'connection failed'
+      setMessages((current) => [...current, { id: `ai-${Date.now()}`, role: 'assistant', text: `AI connection failed: ${detail}. The chat UI is ready.` }])
     } finally {
       setThinking(false)
     }

@@ -35,7 +35,7 @@ function sanitizeContext(value) {
 }
 
 function isGreeting(prompt) {
-  return /^(hi|hii|hello|hey|good morning|good afternoon|good evening|namaste|thanks|thank you)[\s!.]*$/i.test(prompt)
+  return /^(h+[eyi]*|hi+|hry|hello|hey|good morning|good afternoon|good evening|namaste|thanks|thank you)[\s!.]*$/i.test(prompt)
 }
 
 function localAnswer(prompt, context) {
@@ -44,13 +44,33 @@ function localAnswer(prompt, context) {
   const leads = Array.isArray(context.leads) ? context.leads : []
   const meetings = Array.isArray(context.meetings) ? context.meetings : []
   if (isGreeting(prompt)) return 'Hi. I am ready. Ask me about clients, leads, meetings, assets, accounts, or project progress.'
-  if (text.includes('client')) return `There are ${clients.length} clients in the ERP.`
+  if (text.includes('client')) {
+    const names = clients.slice(0, 5).map((client) => client.name).filter(Boolean).join(', ')
+    return `There are ${clients.length} clients in the ERP${names ? `: ${names}` : ''}.`
+  }
   if (text.includes('lead')) return `There are ${leads.length} leads. Open leads are ${leads.filter((lead) => !['Won', 'Lost'].includes(lead.stage)).length}.`
   if (text.includes('meeting')) return `There are ${meetings.length} meetings saved in the ERP.`
+  if (text.includes('asset') || text.includes('upload') || text.includes('file')) {
+    const requests = Array.isArray(context.assetRequests) ? context.assetRequests : []
+    return `There are ${requests.length} asset requests in the ERP. Submitted assets: ${requests.filter((request) => request.status === 'Submitted').length}.`
+  }
+  if (text.includes('payment') || text.includes('advance') || text.includes('account')) {
+    const paid = clients.filter((client) => client.advancePaid).length
+    return `${paid} of ${clients.length} clients have advance marked paid.`
+  }
   return ''
 }
 
 export default async function handler(request, response) {
+  response.setHeader('Access-Control-Allow-Origin', '*')
+  response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+  response.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+
+  if (request.method === 'OPTIONS') {
+    response.status(204).end()
+    return
+  }
+
   if (request.method !== 'POST') {
     response.status(405).json({ error: 'Method not allowed' })
     return
@@ -72,35 +92,51 @@ export default async function handler(request, response) {
   }
 
   const context = JSON.stringify(safeContext).slice(0, 6000)
-  const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://webstra.co',
-      'X-Title': 'Webstra ERP',
-    },
-    body: JSON.stringify({
-      model: process.env.OPENROUTER_MODEL || 'openai/gpt-oss-20b:free',
-      provider: { zdr: true },
-      messages: [
-        {
-          role: 'system',
-          content: 'You are Webstra ERP assistant. Answer briefly using only the sanitized ERP summary provided. If the user asks for information that is not present, say it is not available in the provided ERP summary.',
-        },
-        {
-          role: 'user',
-          content: `ERP summary JSON:\n${context}\n\nQuestion:\n${prompt}`,
-        },
-      ],
-    }),
-  })
+  const models = [
+    process.env.OPENROUTER_MODEL,
+    'openai/gpt-oss-20b:free',
+    'qwen/qwen3-coder:free',
+    'z-ai/glm-4.5-air:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'moonshotai/kimi-k2.6:free',
+  ].filter(Boolean)
 
-  if (!aiResponse.ok) {
-    response.status(200).json({ answer: `AI request failed: ${aiResponse.status}` })
+  let lastError = ''
+  for (const model of models) {
+    const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://webstra-erp.vercel.app',
+        'X-Title': 'Webstra ERP',
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are Webstra ERP assistant. Answer briefly using only the sanitized ERP summary provided. If the user asks for information that is not present, say it is not available in the provided ERP summary.',
+          },
+          {
+            role: 'user',
+            content: `ERP summary JSON:\n${context}\n\nQuestion:\n${prompt}`,
+          },
+        ],
+      }),
+    })
+
+    if (!aiResponse.ok) {
+      lastError = `${aiResponse.status}`
+      continue
+    }
+
+    const data = await aiResponse.json()
+    response.status(200).json({ answer: data.choices?.[0]?.message?.content || 'No AI answer returned.' })
     return
   }
 
-  const data = await aiResponse.json()
-  response.status(200).json({ answer: data.choices?.[0]?.message?.content || 'No AI answer returned.' })
+  response.status(200).json({
+    answer: `The free AI model is temporarily busy, so I used the ERP fallback. Ask me about clients, leads, meetings, assets, accounts, or project progress. Last AI status: ${lastError || 'unavailable'}.`,
+  })
 }
