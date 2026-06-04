@@ -28,7 +28,7 @@ function doPost(e) {
 
   if (action === 'portalLogin') return json(portalLogin(payload.username, payload.password))
   if (action === 'savePortalState') return json(savePortalState(payload))
-  if (['createClient', 'createMeeting', 'createLead', 'updateLead', 'createAssetRequest', 'submitAssetRequest'].indexOf(action) >= 0) {
+  if (['createClient', 'updateClient', 'createMeeting', 'createLead', 'updateLead', 'createAssetRequest', 'submitAssetRequest', 'submitAdvancePayment', 'verifyAdvance'].indexOf(action) >= 0) {
     return json(savePortalState(payload))
   }
   if (action === 'login') return json(login(payload.email, payload.password))

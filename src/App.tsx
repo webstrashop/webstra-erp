@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import QRCode from 'qrcode'
+import { jsPDF } from 'jspdf'
 import { motion } from 'framer-motion'
 import {
   ArrowUpRight,
@@ -23,6 +25,8 @@ import './index.css'
 
 const ENDPOINT = import.meta.env.VITE_WEBSTRA_SHEETS_ENDPOINT ?? ''
 const STORAGE_KEY = 'webstra-focused-erp'
+const UPI_ID = 'gatikgoyal23-1@oksbi'
+const GA_MEASUREMENT_ID = 'G-VKS2FSDLN3'
 
 type Role = 'Admin' | 'Client'
 type LeadStage = 'New' | 'Contacted' | 'Meeting Booked' | 'Requirements' | 'Proposal' | 'Won' | 'Lost'
@@ -38,6 +42,10 @@ type Client = {
   project: string
   status: string
   portalNote: string
+  amount: number
+  advancePaid: boolean
+  advanceReference: string
+  progress: string
 }
 
 type Meeting = {
@@ -69,6 +77,9 @@ type AssetRequest = {
   status: 'Requested' | 'Submitted' | 'Approved'
   responseText: string
   fileName: string
+  fileDataUrl?: string
+  adminFileName?: string
+  adminFileDataUrl?: string
 }
 
 type ChatMessage = {
@@ -102,6 +113,10 @@ const seedData: AppData = {
       project: 'Website build',
       status: 'Requirements',
       portalNote: 'Upload logo, brand references, and website copy.',
+      amount: 7500,
+      advancePaid: false,
+      advanceReference: '',
+      progress: 'Requirement collection',
     },
   ],
   meetings: [
@@ -136,6 +151,9 @@ const seedData: AppData = {
       status: 'Requested',
       responseText: '',
       fileName: '',
+      fileDataUrl: '',
+      adminFileName: '',
+      adminFileDataUrl: '',
     },
     {
       id: 'asset-ref-newell',
@@ -146,6 +164,9 @@ const seedData: AppData = {
       status: 'Requested',
       responseText: '',
       fileName: '',
+      fileDataUrl: '',
+      adminFileName: '',
+      adminFileDataUrl: '',
     },
   ],
 }
@@ -153,6 +174,7 @@ const seedData: AppData = {
 const adminNav = [
   { label: 'Dashboard', icon: LayoutDashboard },
   { label: 'Clients', icon: Users },
+  { label: 'Accounts', icon: Briefcase },
   { label: 'Meetings', icon: CalendarClock },
   { label: 'Leads', icon: MessageSquareText },
   { label: 'Analytics', icon: BarChart3 },
@@ -164,6 +186,53 @@ const requestKinds: RequestKind[] = ['Logo', 'Reference Website', 'Content', 'Im
 
 const slug = (value: string) =>
   value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `item-${Date.now()}`
+
+const formatInr = (value: number) =>
+  new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value || 0)
+
+const scrubAiText = (value: string) =>
+  value
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, '[phone]')
+    .replace(/https:\/\/meet\.google\.com\/[a-z0-9-]+/gi, '[meet-link]')
+    .replace(/https:\/\/(?:drive|docs)\.google\.com\/\S+/gi, '[private-link]')
+
+function buildAiContext(data: AppData) {
+  return {
+    clients: data.clients.map((client) => ({
+      id: client.id,
+      name: scrubAiText(client.name),
+      website: client.website,
+      project: scrubAiText(client.project),
+      status: client.status,
+      progress: scrubAiText(client.progress),
+      amount: client.amount,
+      advancePaid: client.advancePaid,
+    })),
+    leads: data.leads.map((lead) => ({
+      id: lead.id,
+      name: scrubAiText(lead.name),
+      website: lead.website,
+      stage: lead.stage,
+      requirements: scrubAiText(lead.requirements),
+    })),
+    meetings: data.meetings.map((meeting) => ({
+      id: meeting.id,
+      clientName: scrubAiText(meeting.clientName),
+      website: meeting.website,
+      notes: scrubAiText(meeting.notes),
+      date: meeting.date,
+    })),
+    assetRequests: data.assetRequests.map((request) => ({
+      id: request.id,
+      clientId: request.clientId,
+      kind: request.kind,
+      title: scrubAiText(request.title),
+      instructions: scrubAiText(request.instructions),
+      status: request.status,
+    })),
+  }
+}
 
 function loadData(): AppData {
   try {
@@ -194,6 +263,21 @@ function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [data, setData] = useState<AppData>(() => loadData())
   const [active, setActive] = useState('Dashboard')
+
+  useEffect(() => {
+    const gaWindow = window as Window & { dataLayer?: unknown[]; gtag?: (...args: unknown[]) => void }
+    gaWindow.dataLayer = gaWindow.dataLayer || []
+    gaWindow.gtag = (...args: unknown[]) => gaWindow.dataLayer?.push(args)
+    gaWindow.gtag('js', new Date())
+    gaWindow.gtag('config', GA_MEASUREMENT_ID)
+
+    if (!document.querySelector(`script[src*="${GA_MEASUREMENT_ID}"]`)) {
+      const script = document.createElement('script')
+      script.async = true
+      script.src = `https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`
+      document.head.appendChild(script)
+    }
+  }, [])
 
   useEffect(() => {
     readPortalState()
@@ -350,6 +434,7 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
   const openLeads = data.leads.filter((lead) => !['Won', 'Lost'].includes(lead.stage)).length
   const pendingAssets = data.assetRequests.filter((item) => item.status !== 'Approved').length
   if (active === 'Clients') return <ClientsAdmin data={data} saveData={saveData} />
+  if (active === 'Accounts') return <AccountsAdmin data={data} saveData={saveData} />
   if (active === 'Meetings') return <MeetingsAdmin data={data} saveData={saveData} />
   if (active === 'Leads') return <LeadsAdmin data={data} saveData={saveData} />
   if (active === 'Analytics') return <AnalyticsSetup />
@@ -393,20 +478,25 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
 }
 
 function ClientsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
-  const [draft, setDraft] = useState({ name: '', username: '', password: '', phone: '', website: '', project: 'Website project', portalNote: '' })
-  const [requestDraft, setRequestDraft] = useState({ clientId: data.clients[0]?.id ?? '', kind: 'Logo' as RequestKind, title: '', instructions: '' })
+  const [draft, setDraft] = useState({ name: '', username: '', password: '', phone: '', website: '', project: 'Website project', portalNote: '', amount: 0, progress: 'Project created' })
+  const [requestDraft, setRequestDraft] = useState({ clientId: data.clients[0]?.id ?? '', kind: 'Logo' as RequestKind, title: '', instructions: '', adminFileName: '', adminFileDataUrl: '' })
 
   async function addClient() {
     const id = slug(draft.name || draft.username)
-    const client: Client = { id, status: 'Created', ...draft }
+    const client: Client = { id, status: 'Created', advancePaid: false, advanceReference: '', ...draft }
     await saveData({ ...data, clients: [client, ...data.clients] }, 'createClient')
-    setDraft({ name: '', username: '', password: '', phone: '', website: '', project: 'Website project', portalNote: '' })
+    setDraft({ name: '', username: '', password: '', phone: '', website: '', project: 'Website project', portalNote: '', amount: 0, progress: 'Project created' })
   }
 
   async function addRequest() {
-    const request: AssetRequest = { id: `asset-${Date.now()}`, status: 'Requested', responseText: '', fileName: '', ...requestDraft }
+    const request: AssetRequest = { id: `asset-${Date.now()}`, status: 'Requested', responseText: '', fileName: '', fileDataUrl: '', ...requestDraft }
     await saveData({ ...data, assetRequests: [request, ...data.assetRequests] }, 'createAssetRequest')
-    setRequestDraft({ clientId: requestDraft.clientId, kind: 'Logo', title: '', instructions: '' })
+    setRequestDraft({ clientId: requestDraft.clientId, kind: 'Logo', title: '', instructions: '', adminFileName: '', adminFileDataUrl: '' })
+  }
+
+  async function updateClient(client: Client, patch: Partial<Client>) {
+    const updated = { ...client, ...patch }
+    await saveData({ ...data, clients: data.clients.map((item) => item.id === client.id ? updated : item) }, 'updateClient')
   }
 
   return (
@@ -421,6 +511,8 @@ function ClientsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppD
           <input className="erp-input" placeholder="Phone number" value={draft.phone} onChange={(event) => setDraft({ ...draft, phone: event.target.value })} />
           <input className="erp-input" placeholder="Website" value={draft.website} onChange={(event) => setDraft({ ...draft, website: event.target.value })} />
           <input className="erp-input" placeholder="Project" value={draft.project} onChange={(event) => setDraft({ ...draft, project: event.target.value })} />
+          <input className="erp-input" type="number" placeholder="Amount charged" value={draft.amount || ''} onChange={(event) => setDraft({ ...draft, amount: Number(event.target.value) })} />
+          <input className="erp-input" placeholder="Project progress" value={draft.progress} onChange={(event) => setDraft({ ...draft, progress: event.target.value })} />
           <textarea className="erp-input min-h-24 md:col-span-3" placeholder="Portal note for the client" value={draft.portalNote} onChange={(event) => setDraft({ ...draft, portalNote: event.target.value })} />
         </div>
         <button className="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={addClient}>
@@ -441,6 +533,17 @@ function ClientsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppD
           </select>
           <input className="erp-input" placeholder="Request title" value={requestDraft.title} onChange={(event) => setRequestDraft({ ...requestDraft, title: event.target.value })} />
           <input className="erp-input" placeholder="Instructions" value={requestDraft.instructions} onChange={(event) => setRequestDraft({ ...requestDraft, instructions: event.target.value })} />
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-600">
+            <Upload size={17} />
+            {requestDraft.adminFileName || 'Attach admin asset'}
+            <input className="hidden" type="file" onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (!file) return
+              const reader = new FileReader()
+              reader.onload = () => setRequestDraft({ ...requestDraft, adminFileName: file.name, adminFileDataUrl: String(reader.result) })
+              reader.readAsDataURL(file)
+            }} />
+          </label>
         </div>
         <button className="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={addRequest}>
           <FileUp size={17} />
@@ -448,12 +551,12 @@ function ClientsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppD
         </button>
       </section>
 
-      <ClientTable clients={data.clients} />
+      <ClientTable clients={data.clients} onUpdateClient={updateClient} />
     </div>
   )
 }
 
-function ClientTable({ clients }: { clients: Client[] }) {
+function ClientTable({ clients, onUpdateClient }: { clients: Client[]; onUpdateClient: (client: Client, patch: Partial<Client>) => void }) {
   return (
     <section className="panel overflow-hidden">
       <div className="border-b border-slate-200 p-5">
@@ -462,18 +565,61 @@ function ClientTable({ clients }: { clients: Client[] }) {
       <div className="overflow-x-auto">
         <table className="w-full min-w-[900px] text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase tracking-[0.14em] text-slate-500">
-            <tr><th className="px-5 py-4">Client</th><th className="px-5 py-4">Login</th><th className="px-5 py-4">Phone</th><th className="px-5 py-4">Website</th><th className="px-5 py-4">Project</th></tr>
+            <tr><th className="px-5 py-4">Client</th><th className="px-5 py-4">Login</th><th className="px-5 py-4">Amount</th><th className="px-5 py-4">Advance</th><th className="px-5 py-4">Progress</th><th className="px-5 py-4">Project</th></tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
             {clients.map((client) => (
               <tr key={client.id} className="bg-white">
                 <td className="px-5 py-4 font-semibold">{client.name}</td>
                 <td className="px-5 py-4">{client.username}</td>
-                <td className="px-5 py-4">{client.phone || '-'}</td>
-                <td className="px-5 py-4">{client.website || '-'}</td>
+                <td className="px-5 py-4">{formatInr(client.amount)}</td>
+                <td className="px-5 py-4"><span className={`health ${client.advancePaid ? 'green' : 'yellow'}`}>{client.advancePaid ? 'Paid' : 'Pending'}</span></td>
+                <td className="px-5 py-4"><input className="erp-input min-w-52" value={client.progress} onChange={(event) => onUpdateClient(client, { progress: event.target.value })} /></td>
                 <td className="px-5 py-4">{client.project}</td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+function AccountsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
+  async function verifyAdvance(client: Client) {
+    await saveData({
+      ...data,
+      clients: data.clients.map((item) => item.id === client.id ? { ...item, advancePaid: true, advanceReference: item.advanceReference || 'Admin verified' } : item),
+    }, 'verifyAdvance')
+  }
+
+  return (
+    <section className="panel overflow-hidden">
+      <div className="border-b border-slate-200 p-5">
+        <h2 className="section-title">Accounts management</h2>
+        <p className="section-subtitle">Track charged amount, 50% advance, balance, and payment verification for each client.</p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[980px] text-left text-sm">
+          <thead className="bg-slate-50 text-xs uppercase tracking-[0.14em] text-slate-500">
+            <tr><th className="px-5 py-4">Client</th><th className="px-5 py-4">Total</th><th className="px-5 py-4">Advance 50%</th><th className="px-5 py-4">Balance</th><th className="px-5 py-4">Status</th><th className="px-5 py-4">Action</th></tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            {data.clients.map((client) => {
+              const advance = Math.round((client.amount || 0) * 0.5)
+              return (
+                <tr key={client.id} className="bg-white">
+                  <td className="px-5 py-4 font-semibold">{client.name}</td>
+                  <td className="px-5 py-4">{formatInr(client.amount)}</td>
+                  <td className="px-5 py-4">{formatInr(advance)}</td>
+                  <td className="px-5 py-4">{formatInr((client.amount || 0) - (client.advancePaid ? advance : 0))}</td>
+                  <td className="px-5 py-4"><span className={`health ${client.advancePaid ? 'green' : 'yellow'}`}>{client.advancePaid ? 'Verified' : 'Pending'}</span></td>
+                  <td className="px-5 py-4">
+                    <button className="rounded-lg bg-slate-950 px-3 py-2 text-xs font-semibold text-white" onClick={() => verifyAdvance(client)}>Verify advance</button>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -539,7 +685,7 @@ function LeadsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppDat
     const clientId = slug(draft.name)
     const lead: Lead = { id: `lead-${Date.now()}`, clientId, ...draft }
     const clientExists = data.clients.some((client) => client.id === clientId)
-    const client: Client = { id: clientId, name: draft.name, username: clientId, password: `${clientId}123`, phone: draft.phone, website: draft.website, project: 'Lead project', status: draft.stage, portalNote: 'Please upload requested resources.' }
+    const client: Client = { id: clientId, name: draft.name, username: clientId, password: `${clientId}123`, phone: draft.phone, website: draft.website, project: 'Lead project', status: draft.stage, portalNote: 'Please upload requested resources.', amount: 0, advancePaid: false, advanceReference: '', progress: draft.stage }
     await saveData({ ...data, leads: [lead, ...data.leads], clients: clientExists ? data.clients : [client, ...data.clients] }, 'createLead')
     setSelectedId(lead.id)
     setDraft({ name: '', phone: '', website: '', stage: 'New', requirements: '' })
@@ -596,34 +742,55 @@ function LeadsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppDat
 
 function AnalyticsSetup() {
   return (
-    <section className="panel mx-auto max-w-4xl p-5">
-      <h2 className="section-title">Google Analytics integration</h2>
-      <p className="section-subtitle">This is ready for setup once you share Google Analytics access details.</p>
-      <div className="mt-5 grid gap-3">
-        {[
-          'GA4 Property ID for Webstra and each client website you want to track.',
-          'Google Cloud service account JSON or OAuth client access that can read GA4 Data API.',
-          'Confirmation of which metrics you want first: users, sessions, traffic source, pages, countries, conversions.',
-          'Whether analytics should show only Webstra traffic or separate dashboards per client.',
-        ].map((item) => (
-          <div key={item} className="flex gap-3 rounded-lg border border-slate-200 p-4 text-sm">
-            <Check size={17} className="mt-0.5 shrink-0 text-emerald-600" />
-            <span>{item}</span>
-          </div>
-        ))}
+    <section className="mx-auto max-w-5xl space-y-6">
+      <div className="panel p-5">
+        <h2 className="section-title">Google Analytics</h2>
+        <p className="section-subtitle">Webstra tracking ID is saved here. Live API metrics need GA4 Data API credentials, not only the measurement ID.</p>
+        <div className="mt-5 grid gap-4 md:grid-cols-3">
+          <StatCard icon={BarChart3} label="Measurement ID" value={GA_MEASUREMENT_ID} note="Webstra website" />
+          <StatCard icon={Users} label="Metrics planned" value="6" note="Users, sessions, source, pages, countries, conversions" />
+          <StatCard icon={ShieldCheck} label="API status" value="Pending" note="Needs GA4 Data API access" />
+        </div>
+      </div>
+      <div className="panel p-5">
+        <h2 className="section-title">Needed to make this live</h2>
+        <div className="mt-5 grid gap-3">
+          {[
+            'GA4 numeric Property ID. This is different from G-VKS2FSDLN3 and is found in Admin > Property details.',
+            'A Google Cloud service account JSON with Analytics Data API enabled, or OAuth credentials with GA read access.',
+            'Add the service account email as Viewer in Google Analytics property access management.',
+            'Once provided, I can add a Vercel API route that returns users, sessions, traffic source, pages, countries, and conversions.',
+          ].map((item) => (
+            <div key={item} className="flex gap-3 rounded-lg border border-slate-200 p-4 text-sm">
+              <Check size={17} className="mt-0.5 shrink-0 text-emerald-600" />
+              <span>{item}</span>
+            </div>
+          ))}
+        </div>
       </div>
     </section>
   )
 }
 
 function ClientPortal({ client, data, saveData }: { client?: Client; data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
+  const [paymentOpen, setPaymentOpen] = useState(false)
   if (!client) return <section className="panel p-5">Client not found.</section>
-  const requests = data.assetRequests.filter((request) => request.clientId === client.id)
-  const meetings = data.meetings.filter((meeting) => meeting.clientName.toLowerCase() === client.name.toLowerCase())
+  const activeClient = client
+  const requests = data.assetRequests.filter((request) => request.clientId === activeClient.id)
+  const meetings = data.meetings.filter((meeting) => meeting.clientName.toLowerCase() === activeClient.name.toLowerCase())
+  const advance = Math.round((activeClient.amount || 0) * 0.5)
+  const balance = Math.max((activeClient.amount || 0) - (activeClient.advancePaid ? advance : 0), 0)
 
-  async function submitRequest(request: AssetRequest, responseText: string, fileName: string) {
-    const updated = { ...request, responseText, fileName, status: 'Submitted' as const }
+  async function submitRequest(request: AssetRequest, responseText: string, fileName: string, fileDataUrl: string) {
+    const updated = { ...request, responseText, fileName, fileDataUrl, status: 'Submitted' as const }
     await saveData({ ...data, assetRequests: data.assetRequests.map((item) => item.id === request.id ? updated : item) }, 'submitAssetRequest')
+  }
+
+  async function markAdvancePaid(reference: string) {
+    const updated: Client = { ...activeClient, advancePaid: true, advanceReference: reference || `UPI-${Date.now()}` }
+    await saveData({ ...data, clients: data.clients.map((item) => item.id === activeClient.id ? updated : item) }, 'submitAdvancePayment')
+    downloadReceipt(updated)
+    setPaymentOpen(false)
   }
 
   return (
@@ -633,7 +800,23 @@ function ClientPortal({ client, data, saveData }: { client?: Client; data: AppDa
         <h2 className="mt-2 text-3xl font-semibold tracking-normal">{client.name}</h2>
         <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-600">{client.portalNote || 'Your Webstra project resources and meetings will appear here.'}</p>
       </section>
-      <div className="grid gap-6 xl:grid-cols-[1fr_0.8fr]">
+      <div className="grid gap-6 xl:grid-cols-3">
+        <section className="panel p-5">
+          <h2 className="section-title">Accounts</h2>
+          <p className="section-subtitle">Advance is 50% of your listed project amount.</p>
+          <div className="mt-5 space-y-3 text-sm">
+            <Row label="Total amount" value={formatInr(client.amount)} />
+            <Row label="Advance 50%" value={formatInr(advance)} />
+            <Row label="Balance" value={formatInr(balance)} />
+            <Row label="Project progress" value={client.progress || client.status} />
+          </div>
+          <button className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={() => setPaymentOpen(true)} disabled={client.advancePaid || !client.amount}>
+            {client.advancePaid ? 'Advance paid' : 'Pay advance now'}
+          </button>
+          <button className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-semibold" onClick={() => downloadReceipt(client)}>
+            Download receipt
+          </button>
+        </section>
         <section className="panel p-5">
           <h2 className="section-title">Requested resources</h2>
           <div className="mt-5 space-y-3">
@@ -649,13 +832,15 @@ function ClientPortal({ client, data, saveData }: { client?: Client; data: AppDa
           </div>
         </section>
       </div>
+      {paymentOpen && <PaymentModal client={client} amount={advance} onClose={() => setPaymentOpen(false)} onPaid={markAdvancePaid} />}
     </div>
   )
 }
 
-function ClientRequestCard({ request, onSubmit }: { request: AssetRequest; onSubmit: (request: AssetRequest, responseText: string, fileName: string) => void }) {
+function ClientRequestCard({ request, onSubmit }: { request: AssetRequest; onSubmit: (request: AssetRequest, responseText: string, fileName: string, fileDataUrl: string) => void }) {
   const [responseText, setResponseText] = useState(request.responseText)
   const [fileName, setFileName] = useState(request.fileName)
+  const [fileDataUrl, setFileDataUrl] = useState(request.fileDataUrl || '')
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -666,19 +851,133 @@ function ClientRequestCard({ request, onSubmit }: { request: AssetRequest; onSub
         <span className={`health ${request.status === 'Submitted' ? 'green' : 'yellow'}`}>{request.status}</span>
       </div>
       <div className="mt-4 grid gap-3">
+        {request.adminFileDataUrl && <a className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-semibold" href={request.adminFileDataUrl} download={request.adminFileName || 'webstra-asset'}>
+          <ArrowUpRight size={17} />
+          Download admin asset
+        </a>}
         <input className="erp-input" placeholder="Paste link / reference website / note" value={responseText} onChange={(event) => setResponseText(event.target.value)} />
         <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-4 text-sm font-semibold text-slate-600">
           <Upload size={17} />
           {fileName || 'Choose file placeholder'}
-          <input className="hidden" type="file" onChange={(event) => setFileName(event.target.files?.[0]?.name ?? '')} />
+          <input className="hidden" type="file" onChange={(event) => {
+            const file = event.target.files?.[0]
+            if (!file) return
+            setFileName(file.name)
+            const reader = new FileReader()
+            reader.onload = () => setFileDataUrl(String(reader.result))
+            reader.readAsDataURL(file)
+          }} />
         </label>
-        <button className="flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={() => onSubmit(request, responseText, fileName)}>
+        {request.fileDataUrl && <a className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-semibold" href={request.fileDataUrl} download={request.fileName || 'client-upload'}>
+          <ArrowUpRight size={17} />
+          Download submitted asset
+        </a>}
+        <button className="flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={() => onSubmit(request, responseText, fileName, fileDataUrl)}>
           <Save size={17} />
           Submit resource
         </button>
       </div>
     </div>
   )
+}
+
+function PaymentModal({ client, amount, onClose, onPaid }: { client: Client; amount: number; onClose: () => void; onPaid: (reference: string) => void }) {
+  const [qrSrc, setQrSrc] = useState('')
+  const [reference, setReference] = useState('')
+  const upiLink = useMemo(() => {
+    const params = new URLSearchParams({
+      pa: UPI_ID,
+      pn: 'Webstra Co',
+      am: String(amount),
+      cu: 'INR',
+      tn: `Advance payment for ${client.name}`,
+    })
+    return `upi://pay?${params.toString()}`
+  }, [amount, client.name])
+
+  useEffect(() => {
+    QRCode.toDataURL(upiLink, { margin: 2, width: 240, color: { dark: '#111827', light: '#ffffff' } }).then(setQrSrc)
+  }, [upiLink])
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/30 p-4 backdrop-blur-sm">
+      <section className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl">
+        <h3 className="text-xl font-semibold tracking-normal">Pay advance</h3>
+        <p className="mt-2 text-sm text-slate-500">Pay {formatInr(amount)} to {UPI_ID}.</p>
+        {qrSrc && <img src={qrSrc} alt="UPI payment QR code" className="mx-auto mt-5 size-56 rounded-lg border border-slate-200 bg-white p-4" />}
+        <a className="mt-4 flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" href={upiLink}>
+          <ArrowUpRight size={17} />
+          Open UPI app
+        </a>
+        <input className="erp-input mt-4 w-full" placeholder="UTR / payment reference optional" value={reference} onChange={(event) => setReference(event.target.value)} />
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <button className="rounded-lg border border-slate-200 px-4 py-3 text-sm font-semibold" onClick={onClose}>Not paid yet</button>
+          <button className="rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={() => onPaid(reference)}>Successfully paid</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function downloadReceipt(client: Client) {
+  const total = client.amount || 0
+  const advance = Math.round(total * 0.5)
+  const paid = client.advancePaid ? advance : 0
+  const balance = Math.max(total - paid, 0)
+  const doc = new jsPDF()
+  doc.setFillColor(250, 250, 250)
+  doc.rect(0, 0, 210, 297, 'F')
+  doc.setTextColor(15, 23, 42)
+  doc.setFontSize(10)
+  doc.text('Kammanahalli, Bangalore, India', 138, 12)
+  doc.setFontSize(28)
+  doc.setTextColor(180, 180, 185)
+  doc.text(`Invoice #${String(Date.now()).slice(-4)}`, 150, 36)
+  doc.setFillColor(15, 23, 42)
+  doc.rect(10, 15, 28, 28, 'F')
+  doc.setTextColor(255, 255, 255)
+  doc.setFontSize(16)
+  doc.text('W', 20, 33)
+  doc.setTextColor(15, 23, 42)
+  doc.setFontSize(9)
+  doc.text('WEBSTRA CO', 10, 64)
+  doc.text('webstrashop@gmail.com', 10, 70)
+  doc.text('Bangalore, Karnataka', 10, 76)
+  doc.setTextColor(255, 0, 0)
+  doc.text('Invoice Date', 10, 96)
+  doc.text('Due Date', 105, 96)
+  doc.setTextColor(15, 23, 42)
+  doc.text(new Date().toLocaleDateString('en-IN'), 10, 103)
+  doc.text(new Date(Date.now() + 30 * 86400000).toLocaleDateString('en-IN'), 105, 103)
+  doc.setFillColor(255, 20, 20)
+  doc.rect(10, 115, 190, 10, 'F')
+  doc.setTextColor(255, 255, 255)
+  doc.text('Description', 12, 122)
+  doc.text('Quantity', 128, 122)
+  doc.text('Unit Price', 152, 122)
+  doc.text('Amount', 185, 122, { align: 'right' })
+  doc.setTextColor(15, 23, 42)
+  doc.text(client.project || 'Website Development Package', 12, 132)
+  doc.text('1.00', 132, 132)
+  doc.text(formatInr(total), 160, 132)
+  doc.text(formatInr(total), 185, 132, { align: 'right' })
+  doc.line(10, 137, 200, 137)
+  doc.text('Total', 150, 146)
+  doc.text(formatInr(total), 190, 146, { align: 'right' })
+  doc.text(`Paid on ${new Date().toLocaleDateString('en-IN')}`, 138, 154)
+  doc.text(formatInr(paid), 190, 154, { align: 'right' })
+  doc.setFont('helvetica', 'bold')
+  doc.text('Amount Due', 138, 164)
+  doc.text(formatInr(balance), 190, 164, { align: 'right' })
+  doc.setFont('helvetica', 'normal')
+  doc.text(`Payment Communication: ${client.advanceReference || 'Pending verification'}`, 10, 154)
+  doc.line(10, 282, 200, 282)
+  doc.setTextColor(37, 99, 235)
+  doc.text('www.webstra.co', 10, 288)
+  doc.setTextColor(15, 23, 42)
+  doc.text('| webstrashop@gmail.com', 34, 288)
+  doc.text('Page 1 / 1', 180, 288)
+  doc.save(`${client.name.replace(/[^a-z0-9]/gi, '-')}-receipt.pdf`)
 }
 
 function AiAssistant({ data }: { data: AppData }) {
@@ -699,7 +998,7 @@ function AiAssistant({ data }: { data: AppData }) {
       const response = await fetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, context: data }),
+        body: JSON.stringify({ prompt: scrubAiText(prompt), context: buildAiContext(data) }),
       })
       const result = await response.json()
       setMessages((current) => [...current, { id: `ai-${Date.now()}`, role: 'assistant', text: result.answer || 'No answer returned.' }])
