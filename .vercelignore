@@ -1,0 +1,8 @@
+.env*
+node_modules
+dist
+webstra-live-export.json
+drive-sheets-list-from-webstra-erp.json
+public/webstra-snapshot.json
+GOOGLE_SHEETS_ACCESS.md
+run-sheets-agent.ps1
