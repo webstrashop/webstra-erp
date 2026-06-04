@@ -61,6 +61,95 @@ function localAnswer(prompt, context) {
   return ''
 }
 
+function messagesFor(prompt, context) {
+  return [
+    {
+      role: 'system',
+      content: 'You are Webstra ERP assistant. Answer briefly using only the sanitized ERP summary provided. If the user asks for information that is not present, say it is not available in the provided ERP summary.',
+    },
+    {
+      role: 'user',
+      content: `ERP summary JSON:\n${context}\n\nQuestion:\n${prompt}`,
+    },
+  ]
+}
+
+async function callOpenAiCompatible({ baseUrl, apiKey, model, messages, headers = {}, body = {} }) {
+  const aiResponse = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      ...headers,
+    },
+    body: JSON.stringify({ model, messages, ...body }),
+  })
+
+  if (!aiResponse.ok) {
+    const text = await aiResponse.text().catch(() => '')
+    return { ok: false, status: aiResponse.status, text }
+  }
+
+  const data = await aiResponse.json()
+  return { ok: true, answer: data.choices?.[0]?.message?.content || '' }
+}
+
+async function tryGroq(messages) {
+  const apiKey = process.env.GROQ_API_KEY
+  if (!apiKey) return { ok: false, status: 'missing-key' }
+
+  return callOpenAiCompatible({
+    baseUrl: 'https://api.groq.com/openai/v1',
+    apiKey,
+    model: process.env.GROQ_MODEL || 'llama-3.1-8b-instant',
+    messages,
+  })
+}
+
+async function tryQwen(messages) {
+  const apiKey = process.env.DASHSCOPE_API_KEY || process.env.QWEN_API_KEY
+  if (!apiKey) return { ok: false, status: 'missing-key' }
+
+  return callOpenAiCompatible({
+    baseUrl: process.env.QWEN_BASE_URL || 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    apiKey,
+    model: process.env.QWEN_MODEL || 'qwen-plus',
+    messages,
+  })
+}
+
+async function tryOpenRouter(messages) {
+  const apiKey = process.env.OPENROUTER_API_KEY
+  if (!apiKey) return { ok: false, status: 'missing-key' }
+
+  const models = [
+    process.env.OPENROUTER_MODEL,
+    'openai/gpt-oss-20b:free',
+    'z-ai/glm-4.5-air:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'nvidia/nemotron-3-nano-30b-a3b:free',
+    'liquid/lfm-2.5-1.2b-instruct:free',
+    'qwen/qwen3-coder:free',
+    'moonshotai/kimi-k2.6:free',
+  ].filter(Boolean)
+
+  let last = { ok: false, status: 'no-models' }
+  for (const model of models) {
+    last = await callOpenAiCompatible({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey,
+      model,
+      messages,
+      headers: {
+        'HTTP-Referer': 'https://webstra-erp.vercel.app',
+        'X-Title': 'Webstra ERP',
+      },
+    })
+    if (last.ok && last.answer) return last
+  }
+  return last
+}
+
 export default async function handler(request, response) {
   response.setHeader('Access-Control-Allow-Origin', '*')
   response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
@@ -85,55 +174,23 @@ export default async function handler(request, response) {
     return
   }
 
-  const apiKey = process.env.OPENROUTER_API_KEY
-  if (!apiKey) {
-    response.status(200).json({ answer: 'AI cloud mode is not connected yet.' })
-    return
-  }
-
   const context = JSON.stringify(safeContext).slice(0, 6000)
-  const models = [
-    process.env.OPENROUTER_MODEL,
-    'openai/gpt-oss-20b:free',
-    'qwen/qwen3-coder:free',
-    'z-ai/glm-4.5-air:free',
-    'google/gemma-4-26b-a4b-it:free',
-    'moonshotai/kimi-k2.6:free',
-  ].filter(Boolean)
+  const messages = messagesFor(prompt, context)
+  const preferred = String(process.env.AI_PROVIDER || 'auto').toLowerCase()
+  const providers = preferred === 'groq'
+    ? [tryGroq, tryQwen, tryOpenRouter]
+    : preferred === 'qwen'
+      ? [tryQwen, tryGroq, tryOpenRouter]
+      : [tryGroq, tryQwen, tryOpenRouter]
 
-  let lastError = ''
-  for (const model of models) {
-    const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'https://webstra-erp.vercel.app',
-        'X-Title': 'Webstra ERP',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'system',
-            content: 'You are Webstra ERP assistant. Answer briefly using only the sanitized ERP summary provided. If the user asks for information that is not present, say it is not available in the provided ERP summary.',
-          },
-          {
-            role: 'user',
-            content: `ERP summary JSON:\n${context}\n\nQuestion:\n${prompt}`,
-          },
-        ],
-      }),
-    })
-
-    if (!aiResponse.ok) {
-      lastError = `${aiResponse.status}`
-      continue
+  let lastError = 'unavailable'
+  for (const provider of providers) {
+    const result = await provider(messages)
+    if (result.ok && result.answer) {
+      response.status(200).json({ answer: result.answer })
+      return
     }
-
-    const data = await aiResponse.json()
-    response.status(200).json({ answer: data.choices?.[0]?.message?.content || 'No AI answer returned.' })
-    return
+    lastError = `${result.status || 'unknown'}`
   }
 
   response.status(200).json({
