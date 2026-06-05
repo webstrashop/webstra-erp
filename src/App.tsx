@@ -192,46 +192,51 @@ const slug = (value: string) =>
 const formatInr = (value: number) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value || 0)
 
-const scrubAiText = (value: string) =>
-  value
+const scrubAiText = (value: unknown) =>
+  String(value || '')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
     .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, '[phone]')
     .replace(/https:\/\/meet\.google\.com\/[a-z0-9-]+/gi, '[meet-link]')
     .replace(/https:\/\/(?:drive|docs)\.google\.com\/\S+/gi, '[private-link]')
 
 function buildAiContext(data: AppData) {
+  const clients = Array.isArray(data.clients) ? data.clients : []
+  const leads = Array.isArray(data.leads) ? data.leads : []
+  const meetings = Array.isArray(data.meetings) ? data.meetings : []
+  const assetRequests = Array.isArray(data.assetRequests) ? data.assetRequests : []
+
   return {
-    clients: data.clients.map((client) => ({
-      id: client.id,
+    clients: clients.map((client) => ({
+      id: scrubAiText(client.id),
       name: scrubAiText(client.name),
-      website: client.website,
+      website: scrubAiText(client.website),
       project: scrubAiText(client.project),
-      status: client.status,
+      status: scrubAiText(client.status),
       progress: scrubAiText(client.progress),
-      amount: client.amount,
-      advancePaid: client.advancePaid,
+      amount: Number(client.amount || 0),
+      advancePaid: Boolean(client.advancePaid),
     })),
-    leads: data.leads.map((lead) => ({
-      id: lead.id,
+    leads: leads.map((lead) => ({
+      id: scrubAiText(lead.id),
       name: scrubAiText(lead.name),
-      website: lead.website,
-      stage: lead.stage,
+      website: scrubAiText(lead.website),
+      stage: scrubAiText(lead.stage),
       requirements: scrubAiText(lead.requirements),
     })),
-    meetings: data.meetings.map((meeting) => ({
-      id: meeting.id,
+    meetings: meetings.map((meeting) => ({
+      id: scrubAiText(meeting.id),
       clientName: scrubAiText(meeting.clientName),
-      website: meeting.website,
+      website: scrubAiText(meeting.website),
       notes: scrubAiText(meeting.notes),
-      date: meeting.date,
+      date: scrubAiText(meeting.date),
     })),
-    assetRequests: data.assetRequests.map((request) => ({
-      id: request.id,
-      clientId: request.clientId,
-      kind: request.kind,
+    assetRequests: assetRequests.map((request) => ({
+      id: scrubAiText(request.id),
+      clientId: scrubAiText(request.clientId),
+      kind: scrubAiText(request.kind),
       title: scrubAiText(request.title),
       instructions: scrubAiText(request.instructions),
-      status: request.status,
+      status: scrubAiText(request.status),
     })),
   }
 }

@@ -75,7 +75,11 @@ function messagesFor(prompt, context) {
 }
 
 async function callOpenAiCompatible({ baseUrl, apiKey, model, messages, headers = {}, body = {} }) {
-  const aiResponse = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+  if (!baseUrl || !apiKey || !model) {
+    return { ok: false, status: 'missing-config' }
+  }
+
+  const aiResponse = await fetch(`${String(baseUrl).replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
