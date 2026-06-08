@@ -26,9 +26,11 @@ import { readSupabaseState, saveSupabaseState } from './supabasePortal'
 
 const ENDPOINT = import.meta.env.VITE_WEBSTRA_SHEETS_ENDPOINT ?? ''
 const STORAGE_KEY = 'webstra-focused-erp'
+const SESSION_KEY = 'webstra-erp-session'
 const UPI_ID = 'gatikgoyal23-1@oksbi'
 const GA_MEASUREMENT_ID = 'G-VKS2FSDLN3'
 const AI_ENDPOINT = import.meta.env.VITE_AI_ENDPOINT ?? ''
+const ANALYTICS_ENDPOINT = import.meta.env.VITE_ANALYTICS_ENDPOINT ?? ''
 
 type Role = 'Admin' | 'Client'
 type LeadStage = 'New' | 'Contacted' | 'Meeting Booked' | 'Requirements' | 'Proposal' | 'Won' | 'Lost'
@@ -94,6 +96,7 @@ type Session = {
   role: Role
   username: string
   clientId?: string
+  passwordSnapshot?: string
 }
 
 type AppData = {
@@ -103,74 +106,24 @@ type AppData = {
   assetRequests: AssetRequest[]
 }
 
+type AnalyticsResponse = {
+  ok: boolean
+  setupRequired?: boolean
+  error?: string
+  missing?: string[]
+  range?: string
+  summary?: { users: number; sessions: number; conversions: number }
+  sources?: Array<{ source: string; sessions: number; users: number }>
+  pages?: Array<{ page: string; views: number; users: number }>
+  countries?: Array<{ country: string; users: number; sessions: number }>
+  conversions?: Array<{ event: string; conversions: number; events: number }>
+}
+
 const seedData: AppData = {
-  clients: [
-    {
-      id: 'newell',
-      name: 'Newell Interiors',
-      username: 'newell',
-      password: 'newell123',
-      phone: '9916266133',
-      website: 'https://newellinteriors.com',
-      project: 'Website build',
-      status: 'Requirements',
-      portalNote: 'Upload logo, brand references, and website copy.',
-      amount: 7500,
-      advancePaid: false,
-      advanceReference: '',
-      progress: 'Requirement collection',
-    },
-  ],
-  meetings: [
-    {
-      id: 'meeting-newell',
-      clientName: 'Newell Interiors',
-      phone: '9916266133',
-      meetLink: 'https://meet.google.com/qhg-rmmr-tbq',
-      website: 'https://newellinteriors.com',
-      notes: 'Needs advance and requirement confirmation.',
-      date: '2026-04-15',
-    },
-  ],
-  leads: [
-    {
-      id: 'lead-newell',
-      name: 'Newell Interiors',
-      phone: '9916266133',
-      website: 'https://newellinteriors.com',
-      stage: 'Requirements',
-      requirements: 'Premium website, portfolio sections, contact CTA, fast delivery.',
-      clientId: 'newell',
-    },
-  ],
-  assetRequests: [
-    {
-      id: 'asset-logo-newell',
-      clientId: 'newell',
-      kind: 'Logo',
-      title: 'Upload logo',
-      instructions: 'Please upload your final logo file or share a Drive link.',
-      status: 'Requested',
-      responseText: '',
-      fileName: '',
-      fileDataUrl: '',
-      adminFileName: '',
-      adminFileDataUrl: '',
-    },
-    {
-      id: 'asset-ref-newell',
-      clientId: 'newell',
-      kind: 'Reference Website',
-      title: 'Share reference websites',
-      instructions: 'Add 2-3 website links whose design style you like.',
-      status: 'Requested',
-      responseText: '',
-      fileName: '',
-      fileDataUrl: '',
-      adminFileName: '',
-      adminFileDataUrl: '',
-    },
-  ],
+  clients: [],
+  meetings: [],
+  leads: [],
+  assetRequests: [],
 }
 
 const adminNav = [
@@ -249,6 +202,14 @@ function aiEndpoint() {
   return '/api/ai'
 }
 
+function analyticsEndpoint() {
+  if (ANALYTICS_ENDPOINT) return ANALYTICS_ENDPOINT
+  if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+    return 'https://webstra-erp.vercel.app/api/analytics'
+  }
+  return '/api/analytics'
+}
+
 function loadData(): AppData {
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
@@ -256,6 +217,23 @@ function loadData(): AppData {
   } catch {
     return seedData
   }
+}
+
+function loadSession(): Session | null {
+  try {
+    const saved = localStorage.getItem(SESSION_KEY)
+    return saved ? JSON.parse(saved) : null
+  } catch {
+    return null
+  }
+}
+
+function sessionIsValid(session: Session | null, data: AppData) {
+  if (!session) return false
+  if (session.role === 'Admin') return session.username === 'admin@gmail.com' && session.passwordSnapshot === 'Admin123'
+
+  const client = data.clients.find((item) => item.id === session.clientId && item.username === session.username)
+  return Boolean(client && client.password === session.passwordSnapshot)
 }
 
 async function postToSheets(action: string, payload: unknown) {
@@ -276,16 +254,16 @@ async function readPortalState() {
 
 async function readBackendState() {
   const supabaseState = await readSupabaseState<AppData>().catch(() => null)
-  if (supabaseState?.clients?.length) return supabaseState
+  if (supabaseState && Array.isArray(supabaseState.clients) && Array.isArray(supabaseState.meetings) && Array.isArray(supabaseState.leads) && Array.isArray(supabaseState.assetRequests)) return supabaseState
 
   const sheetsState = await readPortalState().catch(() => null)
-  if (sheetsState?.ok && sheetsState.data?.clients?.length) return sheetsState.data as AppData
+  if (sheetsState?.ok && sheetsState.data && Array.isArray(sheetsState.data.clients)) return sheetsState.data as AppData
 
   return null
 }
 
 function App() {
-  const [session, setSession] = useState<Session | null>(null)
+  const [session, setSession] = useState<Session | null>(() => loadSession())
   const [data, setData] = useState<AppData>(() => loadData())
   const [active, setActive] = useState('Dashboard')
 
@@ -316,6 +294,17 @@ function App() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
   }, [data])
 
+  useEffect(() => {
+    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    else localStorage.removeItem(SESSION_KEY)
+  }, [session])
+
+  const activeSession = sessionIsValid(session, data) ? session : null
+
+  useEffect(() => {
+    if (session && !activeSession) localStorage.removeItem(SESSION_KEY)
+  }, [activeSession, session])
+
   async function saveData(next: AppData, action = 'savePortalState') {
     setData(next)
     await saveSupabaseState(next).catch(() => null)
@@ -324,24 +313,24 @@ function App() {
 
   async function login(username: string, password: string) {
     if (username === 'admin@gmail.com' && password === 'Admin123') {
-      setSession({ role: 'Admin', username })
+      setSession({ role: 'Admin', username, passwordSnapshot: password })
       return
     }
 
     const client = data.clients.find((item) => item.username === username && item.password === password)
     if (client) {
-      setSession({ role: 'Client', username, clientId: client.id })
+      setSession({ role: 'Client', username, clientId: client.id, passwordSnapshot: password })
       return
     }
 
     const result = await postToSheets('portalLogin', { username, password }).catch(() => null)
-    if (result?.ok && result.session) setSession(result.session)
+    if (result?.ok && result.session) setSession({ ...result.session, passwordSnapshot: password })
     else throw new Error('Invalid login credentials.')
   }
 
-  if (!session) return <LoginScreen onLogin={login} />
+  if (!activeSession) return <LoginScreen onLogin={login} />
 
-  const client = session.role === 'Client' ? data.clients.find((item) => item.id === session.clientId) : undefined
+  const client = activeSession.role === 'Client' ? data.clients.find((item) => item.id === activeSession.clientId) : undefined
 
   return (
     <main className="min-h-screen bg-[#f7f8fb] text-slate-950">
@@ -353,11 +342,11 @@ function App() {
             </div>
             <div>
               <p className="text-sm font-semibold">Webstra ERP</p>
-              <p className="text-xs text-slate-500">{session.role} portal</p>
+              <p className="text-xs text-slate-500">{activeSession.role} portal</p>
             </div>
           </div>
 
-          {session.role === 'Admin' ? (
+          {activeSession.role === 'Admin' ? (
             <nav className="mt-8 space-y-1">
               {adminNav.map(({ label, icon: Icon }) => (
                 <button key={label} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${active === label ? 'bg-slate-950 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-950'}`} onClick={() => setActive(label)}>
@@ -389,15 +378,15 @@ function App() {
                   Working Webstra operating portal
                 </div>
                 <h1 className="mt-1 text-2xl font-semibold tracking-normal text-slate-950 lg:text-3xl">
-                  {session.role === 'Admin' ? active : `${client?.name ?? 'Client'} Portal`}
+                  {activeSession.role === 'Admin' ? active : `${client?.name ?? 'Client'} Portal`}
                 </h1>
               </div>
-              <span className="rounded-md bg-slate-950 px-3 py-1.5 text-sm font-semibold text-white">{session.username}</span>
+              <span className="rounded-md bg-slate-950 px-3 py-1.5 text-sm font-semibold text-white">{activeSession.username}</span>
             </div>
           </header>
 
-          <motion.div key={`${session.role}-${active}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="p-5 lg:p-8">
-            {session.role === 'Admin' ? (
+          <motion.div key={`${activeSession.role}-${active}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="p-5 lg:p-8">
+            {activeSession.role === 'Admin' ? (
               <AdminPanel active={active} setActive={setActive} data={data} saveData={saveData} />
             ) : (
               <ClientPortal client={client} data={data} saveData={saveData} />
@@ -506,18 +495,27 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
 function ClientsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
   const [draft, setDraft] = useState({ name: '', username: '', password: '', phone: '', website: '', project: 'Website project', portalNote: '', amount: 0, progress: 'Project created' })
   const [requestDraft, setRequestDraft] = useState({ clientId: data.clients[0]?.id ?? '', kind: 'Logo' as RequestKind, title: '', instructions: '', adminFileName: '', adminFileDataUrl: '' })
+  const [notice, setNotice] = useState('')
 
   async function addClient() {
     const id = slug(draft.name || draft.username)
     const client: Client = { id, status: 'Created', advancePaid: false, advanceReference: '', ...draft }
     await saveData({ ...data, clients: [client, ...data.clients] }, 'createClient')
     setDraft({ name: '', username: '', password: '', phone: '', website: '', project: 'Website project', portalNote: '', amount: 0, progress: 'Project created' })
+    setRequestDraft((current) => ({ ...current, clientId: current.clientId || id }))
   }
 
   async function addRequest() {
+    if (!requestDraft.clientId) {
+      setNotice('Create a client first, then send the resource request.')
+      window.setTimeout(() => setNotice(''), 3500)
+      return
+    }
     const request: AssetRequest = { id: `asset-${Date.now()}`, status: 'Requested', responseText: '', fileName: '', fileDataUrl: '', ...requestDraft }
     await saveData({ ...data, assetRequests: [request, ...data.assetRequests] }, 'createAssetRequest')
     setRequestDraft({ clientId: requestDraft.clientId, kind: 'Logo', title: '', instructions: '', adminFileName: '', adminFileDataUrl: '' })
+    setNotice('Resource request sent to the client portal.')
+    window.setTimeout(() => setNotice(''), 3500)
   }
 
   async function updateClient(client: Client, patch: Partial<Client>) {
@@ -550,8 +548,15 @@ function ClientsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppD
       <section className="panel p-5">
         <h2 className="section-title">Ask client for resources</h2>
         <p className="section-subtitle">Requests show up inside the selected client portal.</p>
+        {notice && (
+          <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">
+            <Check size={17} />
+            {notice}
+          </div>
+        )}
         <div className="mt-5 grid gap-3 md:grid-cols-4">
           <select className="erp-input" value={requestDraft.clientId} onChange={(event) => setRequestDraft({ ...requestDraft, clientId: event.target.value })}>
+            {!data.clients.length && <option value="">No clients yet</option>}
             {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
           </select>
           <select className="erp-input" value={requestDraft.kind} onChange={(event) => setRequestDraft({ ...requestDraft, kind: event.target.value as RequestKind })}>
@@ -767,32 +772,87 @@ function LeadsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppDat
 }
 
 function AnalyticsSetup() {
+  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    fetch(analyticsEndpoint())
+      .then((response) => response.json())
+      .then((result) => setAnalytics(result))
+      .catch((error) => setAnalytics({ ok: false, error: error instanceof Error ? error.message : 'Analytics request failed' }))
+      .finally(() => setLoading(false))
+  }, [])
+
+  const setupItems = [
+    'GA4 numeric Property ID. This is different from G-VKS2FSDLN3 and is found in Google Analytics Admin > Property details.',
+    'A Google Cloud service account JSON with Analytics Data API enabled.',
+    'Add the service account email as Viewer in Google Analytics property access management.',
+    'Add GA_PROPERTY_ID, GA_CLIENT_EMAIL, and GA_PRIVATE_KEY in Vercel environment variables.',
+  ]
+
   return (
     <section className="mx-auto max-w-5xl space-y-6">
       <div className="panel p-5">
         <h2 className="section-title">Google Analytics</h2>
-        <p className="section-subtitle">Webstra tracking ID is saved here. Live API metrics need GA4 Data API credentials, not only the measurement ID.</p>
+        <p className="section-subtitle">Webstra tracking is installed. The dashboard below reads GA4 Data API reports when credentials are connected.</p>
         <div className="mt-5 grid gap-4 md:grid-cols-3">
           <StatCard icon={BarChart3} label="Measurement ID" value={GA_MEASUREMENT_ID} note="Webstra website" />
-          <StatCard icon={Users} label="Metrics planned" value="6" note="Users, sessions, source, pages, countries, conversions" />
-          <StatCard icon={ShieldCheck} label="API status" value="Pending" note="Needs GA4 Data API access" />
+          <StatCard icon={Users} label="Users" value={loading ? '...' : String(analytics?.summary?.users ?? 0)} note={analytics?.range || 'Last 30 days'} />
+          <StatCard icon={ShieldCheck} label="API status" value={analytics?.ok ? 'Live' : 'Setup'} note={analytics?.ok ? 'GA4 connected' : 'Needs credentials'} />
         </div>
       </div>
+      {analytics?.ok && (
+        <>
+          <div className="grid gap-4 md:grid-cols-3">
+            <StatCard icon={Users} label="Sessions" value={String(analytics.summary?.sessions ?? 0)} note="Last 30 days" />
+            <StatCard icon={Sparkles} label="Conversions" value={String(analytics.summary?.conversions ?? 0)} note="GA4 key events" />
+            <StatCard icon={BarChart3} label="Reports" value="4" note="Sources, pages, countries, conversions" />
+          </div>
+          <AnalyticsTable title="Traffic Sources" rows={analytics.sources || []} columns={[['source', 'Source'], ['sessions', 'Sessions'], ['users', 'Users']]} />
+          <AnalyticsTable title="Top Pages" rows={analytics.pages || []} columns={[['page', 'Page'], ['views', 'Views'], ['users', 'Users']]} />
+          <AnalyticsTable title="Countries" rows={analytics.countries || []} columns={[['country', 'Country'], ['users', 'Users'], ['sessions', 'Sessions']]} />
+          <AnalyticsTable title="Conversions" rows={analytics.conversions || []} columns={[['event', 'Event'], ['conversions', 'Conversions'], ['events', 'Events']]} />
+        </>
+      )}
       <div className="panel p-5">
-        <h2 className="section-title">Needed to make this live</h2>
+        <h2 className="section-title">{analytics?.ok ? 'Connection details' : 'Needed to make this live'}</h2>
+        {analytics?.error && <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{analytics.error}</p>}
+        {analytics?.missing?.length ? <p className="mt-2 text-sm text-slate-500">Missing Vercel variables: {analytics.missing.join(', ')}</p> : null}
         <div className="mt-5 grid gap-3">
-          {[
-            'GA4 numeric Property ID. This is different from G-VKS2FSDLN3 and is found in Admin > Property details.',
-            'A Google Cloud service account JSON with Analytics Data API enabled, or OAuth credentials with GA read access.',
-            'Add the service account email as Viewer in Google Analytics property access management.',
-            'Once provided, I can add a Vercel API route that returns users, sessions, traffic source, pages, countries, and conversions.',
-          ].map((item) => (
+          {setupItems.map((item) => (
             <div key={item} className="flex gap-3 rounded-lg border border-slate-200 p-4 text-sm">
               <Check size={17} className="mt-0.5 shrink-0 text-emerald-600" />
               <span>{item}</span>
             </div>
           ))}
         </div>
+      </div>
+    </section>
+  )
+}
+
+function AnalyticsTable({ title, rows, columns }: { title: string; rows: Array<Record<string, string | number>>; columns: Array<[string, string]> }) {
+  return (
+    <section className="panel overflow-hidden">
+      <div className="border-b border-slate-200 p-5">
+        <h2 className="section-title">{title}</h2>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[680px] text-left text-sm">
+          <thead className="bg-slate-50 text-xs uppercase tracking-[0.14em] text-slate-500">
+            <tr>{columns.map((column) => <th key={column[0]} className="px-5 py-4">{column[1]}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            {rows.map((row, index) => (
+              <tr key={`${title}-${index}`} className="bg-white">
+                {columns.map((column) => <td key={column[0]} className="px-5 py-4">{row[column[0]]}</td>)}
+              </tr>
+            ))}
+            {!rows.length && (
+              <tr className="bg-white"><td className="px-5 py-5 text-slate-500" colSpan={columns.length}>No data returned yet.</td></tr>
+            )}
+          </tbody>
+        </table>
       </div>
     </section>
   )
