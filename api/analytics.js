@@ -1,4 +1,4 @@
-import { GoogleAuth } from 'google-auth-library'
+import { GoogleAuth, OAuth2Client } from 'google-auth-library'
 
 const SCOPES = ['https://www.googleapis.com/auth/analytics.readonly']
 
@@ -22,6 +22,37 @@ async function runReport(client, propertyId, body) {
   return response.data
 }
 
+function analyticsClient() {
+  const clientEmail = process.env.GA_CLIENT_EMAIL
+  const privateKey = parsePrivateKey(process.env.GA_PRIVATE_KEY)
+  const clientId = process.env.GA_OAUTH_CLIENT_ID
+  const clientSecret = process.env.GA_OAUTH_CLIENT_SECRET
+  const refreshToken = process.env.GA_OAUTH_REFRESH_TOKEN
+
+  if (clientEmail && privateKey) {
+    const auth = new GoogleAuth({
+      credentials: { client_email: clientEmail, private_key: privateKey },
+      scopes: SCOPES,
+    })
+    return { getClient: () => auth.getClient(), missing: [] }
+  }
+
+  if (clientId && clientSecret && refreshToken) {
+    const client = new OAuth2Client(clientId, clientSecret)
+    client.setCredentials({ refresh_token: refreshToken })
+    return { getClient: async () => client, missing: [] }
+  }
+
+  return {
+    getClient: null,
+    missing: [
+      !clientEmail && 'GA_CLIENT_EMAIL or GA_OAUTH_CLIENT_ID',
+      !privateKey && 'GA_PRIVATE_KEY or GA_OAUTH_CLIENT_SECRET',
+      !refreshToken && 'GA_OAUTH_REFRESH_TOKEN',
+    ].filter(Boolean),
+  }
+}
+
 export default async function handler(request, response) {
   response.setHeader('Access-Control-Allow-Origin', '*')
   response.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS')
@@ -36,29 +67,21 @@ export default async function handler(request, response) {
     return
   }
 
-  const propertyId = process.env.GA_PROPERTY_ID
-  const clientEmail = process.env.GA_CLIENT_EMAIL
-  const privateKey = parsePrivateKey(process.env.GA_PRIVATE_KEY)
+  const propertyId = process.env.GA_PROPERTY_ID || '540159741'
+  const auth = analyticsClient()
 
-  if (!propertyId || !clientEmail || !privateKey) {
+  if (!auth.getClient) {
     response.status(200).json({
       ok: false,
       setupRequired: true,
       measurementId: 'G-VKS2FSDLN3',
-      missing: [
-        !propertyId && 'GA_PROPERTY_ID',
-        !clientEmail && 'GA_CLIENT_EMAIL',
-        !privateKey && 'GA_PRIVATE_KEY',
-      ].filter(Boolean),
+      propertyId,
+      missing: auth.missing,
     })
     return
   }
 
   try {
-    const auth = new GoogleAuth({
-      credentials: { client_email: clientEmail, private_key: privateKey },
-      scopes: SCOPES,
-    })
     const client = await auth.getClient()
     const dateRanges = [{ startDate: '30daysAgo', endDate: 'today' }]
 

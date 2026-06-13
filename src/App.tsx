@@ -12,12 +12,14 @@ import {
   Command,
   FileUp,
   LayoutDashboard,
+  ListTodo,
   LogOut,
   MessageSquareText,
   Plus,
   Save,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
   Users,
 } from 'lucide-react'
@@ -60,6 +62,7 @@ type Meeting = {
   website: string
   notes: string
   date: string
+  time?: string
 }
 
 type Lead = {
@@ -86,6 +89,14 @@ type AssetRequest = {
   adminFileDataUrl?: string
 }
 
+type TodoItem = {
+  id: string
+  title: string
+  cadence: 'Daily' | 'Weekly'
+  createdAt: string
+  completedAt?: string
+}
+
 type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
@@ -104,6 +115,7 @@ type AppData = {
   meetings: Meeting[]
   leads: Lead[]
   assetRequests: AssetRequest[]
+  todos: TodoItem[]
 }
 
 type AnalyticsResponse = {
@@ -124,10 +136,12 @@ const seedData: AppData = {
   meetings: [],
   leads: [],
   assetRequests: [],
+  todos: [],
 }
 
 const adminNav = [
   { label: 'Dashboard', icon: LayoutDashboard },
+  { label: 'To-do', icon: ListTodo },
   { label: 'Clients', icon: Users },
   { label: 'Accounts', icon: Briefcase },
   { label: 'Meetings', icon: CalendarClock },
@@ -138,6 +152,7 @@ const adminNav = [
 
 const leadStages: LeadStage[] = ['New', 'Contacted', 'Meeting Booked', 'Requirements', 'Proposal', 'Won', 'Lost']
 const requestKinds: RequestKind[] = ['Logo', 'Reference Website', 'Content', 'Images', 'Other']
+const DAY_MS = 24 * 60 * 60 * 1000
 
 const slug = (value: string) =>
   value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `item-${Date.now()}`
@@ -157,6 +172,7 @@ function buildAiContext(data: AppData) {
   const leads = Array.isArray(data.leads) ? data.leads : []
   const meetings = Array.isArray(data.meetings) ? data.meetings : []
   const assetRequests = Array.isArray(data.assetRequests) ? data.assetRequests : []
+  const todos = visibleTodos(data.todos)
 
   return {
     clients: clients.map((client) => ({
@@ -182,6 +198,7 @@ function buildAiContext(data: AppData) {
       website: scrubAiText(meeting.website),
       notes: scrubAiText(meeting.notes),
       date: scrubAiText(meeting.date),
+      time: scrubAiText(meeting.time),
     })),
     assetRequests: assetRequests.map((request) => ({
       id: scrubAiText(request.id),
@@ -191,6 +208,34 @@ function buildAiContext(data: AppData) {
       instructions: scrubAiText(request.instructions),
       status: scrubAiText(request.status),
     })),
+    todos: todos.map((todo) => ({
+      id: scrubAiText(todo.id),
+      title: scrubAiText(todo.title),
+      cadence: scrubAiText(todo.cadence),
+      completed: Boolean(todo.completedAt),
+    })),
+  }
+}
+
+function visibleTodos(todos: TodoItem[] = []) {
+  const now = Date.now()
+  return todos
+    .filter((todo) => !todo.completedAt || now - new Date(todo.completedAt).getTime() < DAY_MS)
+    .sort((first, second) => {
+      if (Boolean(first.completedAt) !== Boolean(second.completedAt)) return first.completedAt ? 1 : -1
+      const firstTime = new Date(first.completedAt || first.createdAt).getTime()
+      const secondTime = new Date(second.completedAt || second.createdAt).getTime()
+      return secondTime - firstTime
+    })
+}
+
+function normalizeData(value: Partial<AppData> | null | undefined): AppData {
+  return {
+    clients: Array.isArray(value?.clients) ? value.clients : [],
+    meetings: Array.isArray(value?.meetings) ? value.meetings : [],
+    leads: Array.isArray(value?.leads) ? value.leads : [],
+    assetRequests: Array.isArray(value?.assetRequests) ? value.assetRequests : [],
+    todos: visibleTodos(Array.isArray(value?.todos) ? value.todos : []),
   }
 }
 
@@ -213,7 +258,7 @@ function analyticsEndpoint() {
 function loadData(): AppData {
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
-    return saved ? JSON.parse(saved) : seedData
+    return saved ? normalizeData(JSON.parse(saved)) : seedData
   } catch {
     return seedData
   }
@@ -254,10 +299,10 @@ async function readPortalState() {
 
 async function readBackendState() {
   const supabaseState = await readSupabaseState<AppData>().catch(() => null)
-  if (supabaseState && Array.isArray(supabaseState.clients) && Array.isArray(supabaseState.meetings) && Array.isArray(supabaseState.leads) && Array.isArray(supabaseState.assetRequests)) return supabaseState
+  if (supabaseState && Array.isArray(supabaseState.clients) && Array.isArray(supabaseState.meetings) && Array.isArray(supabaseState.leads) && Array.isArray(supabaseState.assetRequests)) return normalizeData(supabaseState)
 
   const sheetsState = await readPortalState().catch(() => null)
-  if (sheetsState?.ok && sheetsState.data && Array.isArray(sheetsState.data.clients)) return sheetsState.data as AppData
+  if (sheetsState?.ok && sheetsState.data && Array.isArray(sheetsState.data.clients)) return normalizeData(sheetsState.data as AppData)
 
   return null
 }
@@ -285,7 +330,7 @@ function App() {
   useEffect(() => {
     readBackendState()
       .then((result) => {
-        if (result?.clients?.length) setData(result)
+        if (result) setData(result)
       })
       .catch(() => null)
   }, [])
@@ -306,10 +351,24 @@ function App() {
   }, [activeSession, session])
 
   async function saveData(next: AppData, action = 'savePortalState') {
-    setData(next)
-    await saveSupabaseState(next).catch(() => null)
-    await postToSheets(action, next).catch(() => null)
+    const normalized = normalizeData(next)
+    setData(normalized)
+    await saveSupabaseState(normalized).catch(() => null)
+    await postToSheets(action, normalized).catch(() => null)
   }
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setData((current) => {
+        const normalized = normalizeData(current)
+        if (normalized.todos.length === current.todos.length) return current
+        saveSupabaseState(normalized).catch(() => null)
+        postToSheets('savePortalState', normalized).catch(() => null)
+        return normalized
+      })
+    }, 60 * 1000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   async function login(username: string, password: string) {
     if (username === 'admin@gmail.com' && password === 'Admin123') {
@@ -384,6 +443,16 @@ function App() {
               <span className="rounded-md bg-slate-950 px-3 py-1.5 text-sm font-semibold text-white">{activeSession.username}</span>
             </div>
           </header>
+          {activeSession.role === 'Admin' && (
+            <nav className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur-xl lg:hidden">
+              {adminNav.map(({ label, icon: Icon }) => (
+                <button key={label} className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${active === label ? 'bg-slate-950 text-white' : 'border border-slate-200 bg-white text-slate-600'}`} onClick={() => setActive(label)}>
+                  <Icon size={16} />
+                  {label}
+                </button>
+              ))}
+            </nav>
+          )}
 
           <motion.div key={`${activeSession.role}-${active}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="p-5 lg:p-8">
             {activeSession.role === 'Admin' ? (
@@ -447,7 +516,9 @@ function LoginScreen({ onLogin }: { onLogin: (username: string, password: string
 
 function AdminPanel({ active, setActive, data, saveData }: { active: string; setActive: (value: string) => void; data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
   const openLeads = data.leads.filter((lead) => !['Won', 'Lost'].includes(lead.stage)).length
-  const pendingAssets = data.assetRequests.filter((item) => item.status !== 'Approved').length
+  const openTodos = visibleTodos(data.todos).filter((todo) => !todo.completedAt).length
+  const doneTodos = visibleTodos(data.todos).filter((todo) => todo.completedAt).length
+  if (active === 'To-do') return <TodoAdmin data={data} saveData={saveData} />
   if (active === 'Clients') return <ClientsAdmin data={data} saveData={saveData} />
   if (active === 'Accounts') return <AccountsAdmin data={data} saveData={saveData} />
   if (active === 'Meetings') return <MeetingsAdmin data={data} saveData={saveData} />
@@ -461,12 +532,13 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
         <StatCard icon={Users} label="Clients" value={String(data.clients.length)} note="Login portals created" />
         <StatCard icon={MessageSquareText} label="Open leads" value={String(openLeads)} note="Pipeline active" />
         <StatCard icon={CalendarClock} label="Meetings" value={String(data.meetings.length)} note="Meet links stored" />
-        <StatCard icon={FileUp} label="Asset requests" value={String(pendingAssets)} note="Waiting for clients" />
+        <StatCard icon={ListTodo} label="To-do" value={String(openTodos)} note={`${doneTodos} completed today`} />
       </div>
       <div className="grid gap-6 xl:grid-cols-[1fr_0.9fr]">
         <section className="panel p-5">
           <h2 className="section-title">What to do next</h2>
           <div className="mt-5 grid gap-3">
+            <QueueButton label="Add today's task" value="To-do" onClick={() => setActive('To-do')} />
             <QueueButton label="Create a client login" value="Clients" onClick={() => setActive('Clients')} />
             <QueueButton label="Add a meeting" value="GMeet" onClick={() => setActive('Meetings')} />
             <QueueButton label="Update lead requirements" value="Leads" onClick={() => setActive('Leads')} />
@@ -488,6 +560,108 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
           </div>
         </section>
       </div>
+    </div>
+  )
+}
+
+function TodoAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
+  const [title, setTitle] = useState('')
+  const [cadence, setCadence] = useState<'Daily' | 'Weekly'>('Daily')
+  const todos = visibleTodos(data.todos)
+  const activeTodos = todos.filter((todo) => !todo.completedAt)
+  const completedTodos = todos.filter((todo) => todo.completedAt)
+
+  async function addTodo() {
+    const cleanTitle = title.trim()
+    if (!cleanTitle) return
+    const todo: TodoItem = {
+      id: `todo-${Date.now()}`,
+      title: cleanTitle,
+      cadence,
+      createdAt: new Date().toISOString(),
+    }
+    await saveData({ ...data, todos: [todo, ...todos] }, 'savePortalState')
+    setTitle('')
+  }
+
+  async function completeTodo(todo: TodoItem) {
+    await saveData({
+      ...data,
+      todos: visibleTodos(data.todos).map((item) => item.id === todo.id ? { ...item, completedAt: new Date().toISOString() } : item),
+    }, 'savePortalState')
+  }
+
+  async function restoreTodo(todo: TodoItem) {
+    await saveData({
+      ...data,
+      todos: visibleTodos(data.todos).map((item) => item.id === todo.id ? { ...item, completedAt: undefined } : item),
+    }, 'savePortalState')
+  }
+
+  return (
+    <div className="space-y-6">
+      <section className="panel p-5">
+        <h2 className="section-title">Admin to-do list</h2>
+        <p className="section-subtitle">Add daily or weekly tasks. Ticked tasks move to the bottom and disappear after 24 hours.</p>
+        <div className="mt-5 grid gap-3 md:grid-cols-[1fr_160px_auto]">
+          <input className="erp-input" placeholder="Add a task" value={title} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => {
+            if (event.key === 'Enter') addTodo()
+          }} />
+          <select className="erp-input" value={cadence} onChange={(event) => setCadence(event.target.value as 'Daily' | 'Weekly')}>
+            <option>Daily</option>
+            <option>Weekly</option>
+          </select>
+          <button className="flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={addTodo}>
+            <Plus size={17} />
+            Add task
+          </button>
+        </div>
+      </section>
+
+      <section className="panel overflow-hidden">
+        <div className="border-b border-slate-200 p-5">
+          <h2 className="section-title">Active tasks</h2>
+          <p className="section-subtitle">{activeTodos.length ? `${activeTodos.length} task${activeTodos.length === 1 ? '' : 's'} pending` : 'Nothing pending right now.'}</p>
+        </div>
+        <div className="divide-y divide-slate-200">
+          {!activeTodos.length && <p className="p-5 text-sm text-slate-500">Add a task above to start the checklist.</p>}
+          {activeTodos.map((todo) => (
+            <TodoRow key={todo.id} todo={todo} onCheck={() => completeTodo(todo)} />
+          ))}
+        </div>
+      </section>
+
+      <section className="panel overflow-hidden">
+        <div className="border-b border-slate-200 p-5">
+          <h2 className="section-title">Completed for 24 hours</h2>
+          <p className="section-subtitle">These stay at the bottom today, then clear automatically.</p>
+        </div>
+        <div className="divide-y divide-slate-200">
+          {!completedTodos.length && <p className="p-5 text-sm text-slate-500">Completed tasks will appear here.</p>}
+          {completedTodos.map((todo) => (
+            <TodoRow key={todo.id} todo={todo} onCheck={() => restoreTodo(todo)} completed />
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function TodoRow({ todo, onCheck, completed = false }: { todo: TodoItem; onCheck: () => void; completed?: boolean }) {
+  return (
+    <div className={`flex items-center justify-between gap-4 bg-white p-4 ${completed ? 'text-slate-400' : 'text-slate-800'}`}>
+      <div className="flex min-w-0 items-center gap-3">
+        <button className={`grid size-9 shrink-0 place-items-center rounded-lg border ${completed ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-white text-slate-500 hover:border-slate-950 hover:text-slate-950'}`} onClick={onCheck} aria-label={completed ? 'Restore task' : 'Complete task'}>
+          {completed && <Check size={17} />}
+        </button>
+        <div className="min-w-0">
+          <p className={`truncate text-sm font-semibold ${completed ? 'line-through' : ''}`}>{todo.title}</p>
+          <p className="mt-1 text-xs font-medium text-slate-500">{todo.cadence} task</p>
+        </div>
+      </div>
+      <span className={`rounded-md px-2 py-1 text-xs font-semibold ${completed ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+        {completed ? 'Done' : 'Pending'}
+      </span>
     </div>
   )
 }
@@ -659,11 +833,14 @@ function AccountsAdmin({ data, saveData }: { data: AppData; saveData: (data: App
 }
 
 function MeetingsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
-  const [draft, setDraft] = useState({ clientName: '', phone: '', meetLink: '', website: '', notes: '', date: '' })
+  const [draft, setDraft] = useState({ clientName: '', phone: '', meetLink: '', website: '', notes: '', date: '', time: '' })
   async function addMeeting() {
     const meeting: Meeting = { id: `meeting-${Date.now()}`, ...draft }
     await saveData({ ...data, meetings: [meeting, ...data.meetings] }, 'createMeeting')
-    setDraft({ clientName: '', phone: '', meetLink: '', website: '', notes: '', date: '' })
+    setDraft({ clientName: '', phone: '', meetLink: '', website: '', notes: '', date: '', time: '' })
+  }
+  async function updateMeeting(meeting: Meeting) {
+    await saveData({ ...data, meetings: data.meetings.map((item) => item.id === meeting.id ? meeting : item) }, 'createMeeting')
   }
   return (
     <div className="space-y-6">
@@ -674,7 +851,8 @@ function MeetingsAdmin({ data, saveData }: { data: AppData; saveData: (data: App
           <input className="erp-input" placeholder="Phone number" value={draft.phone} onChange={(event) => setDraft({ ...draft, phone: event.target.value })} />
           <input className="erp-input" placeholder="Google Meet link" value={draft.meetLink} onChange={(event) => setDraft({ ...draft, meetLink: event.target.value })} />
           <input className="erp-input" placeholder="Their website" value={draft.website} onChange={(event) => setDraft({ ...draft, website: event.target.value })} />
-          <input className="erp-input" type="date" value={draft.date} onChange={(event) => setDraft({ ...draft, date: event.target.value })} />
+          <input className="erp-input" placeholder="Date, e.g. Third June" value={draft.date} onChange={(event) => setDraft({ ...draft, date: event.target.value })} />
+          <input className="erp-input" placeholder="Time, e.g. 5:30 p.m." value={draft.time} onChange={(event) => setDraft({ ...draft, time: event.target.value })} />
           <input className="erp-input" placeholder="Notes" value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} />
         </div>
         <button className="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={addMeeting}>
@@ -683,26 +861,50 @@ function MeetingsAdmin({ data, saveData }: { data: AppData; saveData: (data: App
         </button>
       </section>
       <div className="grid gap-4 lg:grid-cols-2">
-        {data.meetings.map((meeting) => <MeetingCard key={meeting.id} meeting={meeting} />)}
+        {data.meetings.map((meeting) => <MeetingCard key={meeting.id} meeting={meeting} onSave={updateMeeting} />)}
       </div>
     </div>
   )
 }
 
-function MeetingCard({ meeting }: { meeting: Meeting }) {
+function MeetingCard({ meeting, onSave }: { meeting: Meeting; onSave?: (meeting: Meeting) => void }) {
+  const [draft, setDraft] = useState<Meeting>({ ...meeting, time: meeting.time || '' })
+  const editable = Boolean(onSave)
+
+  useEffect(() => {
+    setDraft({ ...meeting, time: meeting.time || '' })
+  }, [meeting])
+
   return (
     <section className="panel p-5">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className="font-semibold">{meeting.clientName}</h3>
-          <p className="mt-1 text-sm text-slate-500">{meeting.phone} · {meeting.date || 'No date'}</p>
+          <h3 className="font-semibold">{meeting.clientName || 'Unnamed meeting'}</h3>
+          <p className="mt-1 text-sm text-slate-500">{meeting.phone || 'No phone'} - {meeting.date || 'No date'}{meeting.time ? ` - ${meeting.time}` : ''}</p>
         </div>
         {meeting.meetLink && <a className="grid size-10 place-items-center rounded-lg bg-slate-950 text-white" href={meeting.meetLink} target="_blank" aria-label="Open Google Meet"><ArrowUpRight size={18} /></a>}
       </div>
-      <div className="mt-4 space-y-2 text-sm">
-        <Row label="Website" value={meeting.website || '-'} />
-        <p className="rounded-lg bg-slate-50 p-3 text-slate-600">{meeting.notes || 'No notes'}</p>
-      </div>
+      {editable ? (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <input className="erp-input" placeholder="Client name" value={draft.clientName} onChange={(event) => setDraft({ ...draft, clientName: event.target.value })} />
+          <input className="erp-input" placeholder="Phone number" value={draft.phone} onChange={(event) => setDraft({ ...draft, phone: event.target.value })} />
+          <input className="erp-input" placeholder="Google Meet link" value={draft.meetLink} onChange={(event) => setDraft({ ...draft, meetLink: event.target.value })} />
+          <input className="erp-input" placeholder="Website" value={draft.website} onChange={(event) => setDraft({ ...draft, website: event.target.value })} />
+          <input className="erp-input" placeholder="Date, e.g. Fourth June" value={draft.date} onChange={(event) => setDraft({ ...draft, date: event.target.value })} />
+          <input className="erp-input" placeholder="Time, e.g. 5 p.m." value={draft.time || ''} onChange={(event) => setDraft({ ...draft, time: event.target.value })} />
+          <textarea className="erp-input min-h-24 sm:col-span-2" placeholder="Notes" value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} />
+          <button className="flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white sm:col-span-2" onClick={() => onSave?.(draft)}>
+            <Save size={17} />
+            Save meeting
+          </button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-2 text-sm">
+          <Row label="Website" value={meeting.website || '-'} />
+          <Row label="Time" value={meeting.time || '-'} />
+          <p className="rounded-lg bg-slate-50 p-3 text-slate-600">{meeting.notes || 'No notes'}</p>
+        </div>
+      )}
     </section>
   )
 }
@@ -726,6 +928,13 @@ function LeadsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppDat
     if (!selected) return
     const nextLead = { ...selected, ...patch }
     await saveData({ ...data, leads: data.leads.map((lead) => lead.id === nextLead.id ? nextLead : lead) }, 'updateLead')
+  }
+
+  async function deleteLead(lead: Lead) {
+    if (!window.confirm(`Delete lead "${lead.name}"? This will remove it from the admin lead list.`)) return
+    const nextLeads = data.leads.filter((item) => item.id !== lead.id)
+    await saveData({ ...data, leads: nextLeads }, 'updateLead')
+    setSelectedId(nextLeads[0]?.id ?? '')
   }
 
   return (
@@ -764,6 +973,10 @@ function LeadsAdmin({ data, saveData }: { data: AppData; saveData: (data: AppDat
               <p className="text-sm font-semibold">Client portal</p>
               <p className="mt-1 text-sm text-slate-500">This lead has a client portal. Resource uploads requested for this client will appear there.</p>
             </div>
+            <button className="flex w-full items-center justify-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700 hover:border-rose-300 hover:bg-rose-100" onClick={() => deleteLead(selected)}>
+              <Trash2 size={17} />
+              Delete lead
+            </button>
           </div>}
         </div>
       </section>
