@@ -97,6 +97,16 @@ type TodoItem = {
   completedAt?: string
 }
 
+type ClientNote = {
+  id: string
+  clientId: string
+  title: string
+  details: string
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+}
+
 type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
@@ -116,6 +126,7 @@ type AppData = {
   leads: Lead[]
   assetRequests: AssetRequest[]
   todos: TodoItem[]
+  clientNotes: ClientNote[]
 }
 
 type AnalyticsResponse = {
@@ -137,11 +148,13 @@ const seedData: AppData = {
   leads: [],
   assetRequests: [],
   todos: [],
+  clientNotes: [],
 }
 
 const adminNav = [
   { label: 'Dashboard', icon: LayoutDashboard },
   { label: 'To-do', icon: ListTodo },
+  { label: 'Notes', icon: Save },
   { label: 'Clients', icon: Users },
   { label: 'Accounts', icon: Briefcase },
   { label: 'Meetings', icon: CalendarClock },
@@ -214,6 +227,13 @@ function buildAiContext(data: AppData) {
       cadence: scrubAiText(todo.cadence),
       completed: Boolean(todo.completedAt),
     })),
+    clientNotes: (Array.isArray(data.clientNotes) ? data.clientNotes : []).map((note) => ({
+      id: scrubAiText(note.id),
+      clientId: scrubAiText(note.clientId),
+      title: scrubAiText(note.title),
+      details: scrubAiText(note.details),
+      completed: Boolean(note.completedAt),
+    })),
   }
 }
 
@@ -236,6 +256,7 @@ function normalizeData(value: Partial<AppData> | null | undefined): AppData {
     leads: Array.isArray(value?.leads) ? value.leads : [],
     assetRequests: Array.isArray(value?.assetRequests) ? value.assetRequests : [],
     todos: visibleTodos(Array.isArray(value?.todos) ? value.todos : []),
+    clientNotes: Array.isArray(value?.clientNotes) ? value.clientNotes : [],
   }
 }
 
@@ -519,6 +540,7 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
   const openTodos = visibleTodos(data.todos).filter((todo) => !todo.completedAt).length
   const doneTodos = visibleTodos(data.todos).filter((todo) => todo.completedAt).length
   if (active === 'To-do') return <TodoAdmin data={data} saveData={saveData} />
+  if (active === 'Notes') return <ClientNotesAdmin data={data} saveData={saveData} />
   if (active === 'Clients') return <ClientsAdmin data={data} saveData={saveData} />
   if (active === 'Accounts') return <AccountsAdmin data={data} saveData={saveData} />
   if (active === 'Meetings') return <MeetingsAdmin data={data} saveData={saveData} />
@@ -539,6 +561,7 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
           <h2 className="section-title">What to do next</h2>
           <div className="mt-5 grid gap-3">
             <QueueButton label="Add today's task" value="To-do" onClick={() => setActive('To-do')} />
+            <QueueButton label="Add client notes" value="Notes" onClick={() => setActive('Notes')} />
             <QueueButton label="Create a client login" value="Clients" onClick={() => setActive('Clients')} />
             <QueueButton label="Add a meeting" value="GMeet" onClick={() => setActive('Meetings')} />
             <QueueButton label="Update lead requirements" value="Leads" onClick={() => setActive('Leads')} />
@@ -662,6 +685,202 @@ function TodoRow({ todo, onCheck, completed = false }: { todo: TodoItem; onCheck
       <span className={`rounded-md px-2 py-1 text-xs font-semibold ${completed ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
         {completed ? 'Done' : 'Pending'}
       </span>
+    </div>
+  )
+}
+
+function ClientNotesAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
+  const [selectedClientId, setSelectedClientId] = useState(data.clients[0]?.id ?? '')
+  const [title, setTitle] = useState('')
+  const [details, setDetails] = useState('')
+  const [editingId, setEditingId] = useState('')
+  const [editDraft, setEditDraft] = useState({ title: '', details: '' })
+  const selectedClient = data.clients.find((client) => client.id === selectedClientId) ?? data.clients[0]
+  const selectedNotes = data.clientNotes
+    .filter((note) => note.clientId === selectedClient?.id)
+    .sort((first, second) => {
+      if (Boolean(first.completedAt) !== Boolean(second.completedAt)) return first.completedAt ? 1 : -1
+      return new Date(second.updatedAt || second.createdAt).getTime() - new Date(first.updatedAt || first.createdAt).getTime()
+    })
+  const activeNotes = selectedNotes.filter((note) => !note.completedAt)
+  const completedNotes = selectedNotes.filter((note) => note.completedAt)
+
+  useEffect(() => {
+    if (!selectedClientId && data.clients[0]?.id) setSelectedClientId(data.clients[0].id)
+  }, [data.clients, selectedClientId])
+
+  async function addNote() {
+    if (!selectedClient) return
+    const cleanTitle = title.trim()
+    const cleanDetails = details.trim()
+    if (!cleanTitle && !cleanDetails) return
+    const now = new Date().toISOString()
+    const note: ClientNote = {
+      id: `client-note-${Date.now()}`,
+      clientId: selectedClient.id,
+      title: cleanTitle || 'Untitled note',
+      details: cleanDetails,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await saveData({ ...data, clientNotes: [note, ...data.clientNotes] }, 'savePortalState')
+    setTitle('')
+    setDetails('')
+  }
+
+  async function toggleNote(note: ClientNote) {
+    const updated: ClientNote = {
+      ...note,
+      completedAt: note.completedAt ? undefined : new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }
+    await saveData({ ...data, clientNotes: data.clientNotes.map((item) => item.id === note.id ? updated : item) }, 'savePortalState')
+  }
+
+  function startEditing(note: ClientNote) {
+    setEditingId(note.id)
+    setEditDraft({ title: note.title, details: note.details })
+  }
+
+  async function saveNote(note: ClientNote) {
+    const updated: ClientNote = {
+      ...note,
+      title: editDraft.title.trim() || 'Untitled note',
+      details: editDraft.details.trim(),
+      updatedAt: new Date().toISOString(),
+    }
+    await saveData({ ...data, clientNotes: data.clientNotes.map((item) => item.id === note.id ? updated : item) }, 'savePortalState')
+    setEditingId('')
+  }
+
+  async function deleteNote(note: ClientNote) {
+    if (!window.confirm(`Delete note "${note.title}"?`)) return
+    await saveData({ ...data, clientNotes: data.clientNotes.filter((item) => item.id !== note.id) }, 'savePortalState')
+    if (editingId === note.id) setEditingId('')
+  }
+
+  return (
+    <div className="space-y-6">
+      <section className="panel p-5">
+        <h2 className="section-title">Client notes</h2>
+        <p className="section-subtitle">Keep a separate editable checklist for each client.</p>
+        <div className="mt-5 grid gap-3 lg:grid-cols-[260px_1fr]">
+          <select className="erp-input" value={selectedClient?.id ?? ''} onChange={(event) => setSelectedClientId(event.target.value)}>
+            {!data.clients.length && <option value="">No clients yet</option>}
+            {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+          </select>
+          <input className="erp-input" placeholder="Note title / task" value={title} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => {
+            if (event.key === 'Enter') addNote()
+          }} />
+          <textarea className="erp-input min-h-28 lg:col-span-2" placeholder="Details, follow-up points, internal reminders, or work checklist" value={details} onChange={(event) => setDetails(event.target.value)} />
+        </div>
+        <button className="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300" onClick={addNote} disabled={!selectedClient}>
+          <Plus size={17} />
+          Add note
+        </button>
+      </section>
+
+      <section className="panel overflow-hidden">
+        <div className="border-b border-slate-200 p-5">
+          <h2 className="section-title">{selectedClient ? `${selectedClient.name} notes` : 'No client selected'}</h2>
+          <p className="section-subtitle">{selectedClient ? `${activeNotes.length} active, ${completedNotes.length} completed` : 'Create a client before adding notes.'}</p>
+        </div>
+        <div className="divide-y divide-slate-200">
+          {!selectedNotes.length && <p className="p-5 text-sm text-slate-500">No notes added for this client yet.</p>}
+          {activeNotes.map((note) => (
+            <ClientNoteRow
+              key={note.id}
+              note={note}
+              editing={editingId === note.id}
+              editDraft={editDraft}
+              setEditDraft={setEditDraft}
+              onToggle={() => toggleNote(note)}
+              onEdit={() => startEditing(note)}
+              onSave={() => saveNote(note)}
+              onCancel={() => setEditingId('')}
+              onDelete={() => deleteNote(note)}
+            />
+          ))}
+          {completedNotes.map((note) => (
+            <ClientNoteRow
+              key={note.id}
+              note={note}
+              editing={editingId === note.id}
+              editDraft={editDraft}
+              setEditDraft={setEditDraft}
+              onToggle={() => toggleNote(note)}
+              onEdit={() => startEditing(note)}
+              onSave={() => saveNote(note)}
+              onCancel={() => setEditingId('')}
+              onDelete={() => deleteNote(note)}
+              completed
+            />
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ClientNoteRow({
+  note,
+  editing,
+  editDraft,
+  setEditDraft,
+  onToggle,
+  onEdit,
+  onSave,
+  onCancel,
+  onDelete,
+  completed = false,
+}: {
+  note: ClientNote
+  editing: boolean
+  editDraft: { title: string; details: string }
+  setEditDraft: (value: { title: string; details: string }) => void
+  onToggle: () => void
+  onEdit: () => void
+  onSave: () => void
+  onCancel: () => void
+  onDelete: () => void
+  completed?: boolean
+}) {
+  return (
+    <div className={`bg-white p-4 ${completed ? 'text-slate-400' : 'text-slate-800'}`}>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 flex-1 gap-3">
+          <button className={`mt-1 grid size-9 shrink-0 place-items-center rounded-lg border ${completed ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-white text-slate-500 hover:border-slate-950 hover:text-slate-950'}`} onClick={onToggle} aria-label={completed ? 'Mark note active' : 'Mark note complete'}>
+            {completed && <Check size={17} />}
+          </button>
+          {editing ? (
+            <div className="min-w-0 flex-1 space-y-3">
+              <input className="erp-input w-full" value={editDraft.title} onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })} />
+              <textarea className="erp-input min-h-28 w-full" value={editDraft.details} onChange={(event) => setEditDraft({ ...editDraft, details: event.target.value })} />
+            </div>
+          ) : (
+            <div className="min-w-0 flex-1">
+              <p className={`text-sm font-semibold ${completed ? 'line-through' : ''}`}>{note.title}</p>
+              <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-500">{note.details || 'No details added.'}</p>
+              <p className="mt-2 text-xs font-medium text-slate-400">Updated {new Date(note.updatedAt || note.createdAt).toLocaleDateString('en-IN')}</p>
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 gap-2 sm:justify-end">
+          {editing ? (
+            <>
+              <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold" onClick={onCancel}>Cancel</button>
+              <button className="rounded-lg bg-slate-950 px-3 py-2 text-xs font-semibold text-white" onClick={onSave}>Save</button>
+            </>
+          ) : (
+            <>
+              <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold" onClick={onEdit}>Edit</button>
+              <button className="grid size-9 place-items-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700" onClick={onDelete} aria-label="Delete note">
+                <Trash2 size={16} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
