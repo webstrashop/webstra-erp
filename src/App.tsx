@@ -93,18 +93,24 @@ type TodoItem = {
   id: string
   title: string
   cadence: 'Daily' | 'Weekly'
+  assignee?: string
   createdAt: string
+  completedAt?: string
+}
+
+type ClientTask = {
+  id: string
+  title: string
   completedAt?: string
 }
 
 type ClientNote = {
   id: string
-  clientId: string
-  title: string
-  details: string
+  clientName: string
+  tasks: ClientTask[]
+  notes: string
   createdAt: string
   updatedAt: string
-  completedAt?: string
 }
 
 type ChatMessage = {
@@ -127,6 +133,7 @@ type AppData = {
   assetRequests: AssetRequest[]
   todos: TodoItem[]
   clientNotes: ClientNote[]
+  teamMembers: string[]
 }
 
 type AnalyticsResponse = {
@@ -149,6 +156,7 @@ const seedData: AppData = {
   assetRequests: [],
   todos: [],
   clientNotes: [],
+  teamMembers: [],
 }
 
 const adminNav = [
@@ -225,15 +233,19 @@ function buildAiContext(data: AppData) {
       id: scrubAiText(todo.id),
       title: scrubAiText(todo.title),
       cadence: scrubAiText(todo.cadence),
+      assignee: scrubAiText(todo.assignee),
       completed: Boolean(todo.completedAt),
     })),
     clientNotes: (Array.isArray(data.clientNotes) ? data.clientNotes : []).map((note) => ({
       id: scrubAiText(note.id),
-      clientId: scrubAiText(note.clientId),
-      title: scrubAiText(note.title),
-      details: scrubAiText(note.details),
-      completed: Boolean(note.completedAt),
+      clientName: scrubAiText(note.clientName),
+      notes: scrubAiText(note.notes),
+      tasks: Array.isArray(note.tasks) ? note.tasks.map((task) => ({
+        title: scrubAiText(task.title),
+        completed: Boolean(task.completedAt),
+      })) : [],
     })),
+    teamMembers: (Array.isArray(data.teamMembers) ? data.teamMembers : []).map(scrubAiText),
   }
 }
 
@@ -250,13 +262,27 @@ function visibleTodos(todos: TodoItem[] = []) {
 }
 
 function normalizeData(value: Partial<AppData> | null | undefined): AppData {
+  const clientNotes = Array.isArray(value?.clientNotes)
+    ? value.clientNotes
+        .filter((note) => typeof note.clientName === 'string')
+        .map((note) => ({
+          id: note.id || `client-note-${Date.now()}`,
+          clientName: note.clientName || 'Unnamed client',
+          tasks: Array.isArray(note.tasks) ? note.tasks : [],
+          notes: note.notes || '',
+          createdAt: note.createdAt || new Date().toISOString(),
+          updatedAt: note.updatedAt || note.createdAt || new Date().toISOString(),
+        }))
+    : []
+
   return {
     clients: Array.isArray(value?.clients) ? value.clients : [],
     meetings: Array.isArray(value?.meetings) ? value.meetings : [],
     leads: Array.isArray(value?.leads) ? value.leads : [],
     assetRequests: Array.isArray(value?.assetRequests) ? value.assetRequests : [],
     todos: visibleTodos(Array.isArray(value?.todos) ? value.todos : []),
-    clientNotes: Array.isArray(value?.clientNotes) ? value.clientNotes : [],
+    clientNotes,
+    teamMembers: Array.isArray(value?.teamMembers) ? value.teamMembers.filter(Boolean) : [],
   }
 }
 
@@ -590,9 +616,34 @@ function AdminPanel({ active, setActive, data, saveData }: { active: string; set
 function TodoAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
   const [title, setTitle] = useState('')
   const [cadence, setCadence] = useState<'Daily' | 'Weekly'>('Daily')
+  const [assignee, setAssignee] = useState(data.teamMembers[0] ?? '')
+  const [memberName, setMemberName] = useState('')
   const todos = visibleTodos(data.todos)
   const activeTodos = todos.filter((todo) => !todo.completedAt)
   const completedTodos = todos.filter((todo) => todo.completedAt)
+  const teamMembers = data.teamMembers
+
+  useEffect(() => {
+    if (!assignee && teamMembers[0]) setAssignee(teamMembers[0])
+  }, [assignee, teamMembers])
+
+  async function addMember() {
+    const cleanName = memberName.trim()
+    if (!cleanName || teamMembers.includes(cleanName)) return
+    await saveData({ ...data, teamMembers: [...teamMembers, cleanName] }, 'savePortalState')
+    setAssignee(cleanName)
+    setMemberName('')
+  }
+
+  async function removeMember(name: string) {
+    if (!window.confirm(`Remove "${name}" from the to-do team? Existing tasks will become unassigned.`)) return
+    await saveData({
+      ...data,
+      teamMembers: teamMembers.filter((member) => member !== name),
+      todos: data.todos.map((todo) => todo.assignee === name ? { ...todo, assignee: '' } : todo),
+    }, 'savePortalState')
+    if (assignee === name) setAssignee('')
+  }
 
   async function addTodo() {
     const cleanTitle = title.trim()
@@ -601,6 +652,7 @@ function TodoAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData
       id: `todo-${Date.now()}`,
       title: cleanTitle,
       cadence,
+      assignee,
       createdAt: new Date().toISOString(),
     }
     await saveData({ ...data, todos: [todo, ...todos] }, 'savePortalState')
@@ -625,11 +677,33 @@ function TodoAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData
     <div className="space-y-6">
       <section className="panel p-5">
         <h2 className="section-title">Admin to-do list</h2>
-        <p className="section-subtitle">Add daily or weekly tasks. Ticked tasks move to the bottom and disappear after 24 hours.</p>
-        <div className="mt-5 grid gap-3 md:grid-cols-[1fr_160px_auto]">
+        <p className="section-subtitle">Create people, assign work, and tick tasks when finished.</p>
+        <div className="mt-5 grid gap-3 md:grid-cols-[1fr_auto]">
+          <input className="erp-input" placeholder="Add person name" value={memberName} onChange={(event) => setMemberName(event.target.value)} onKeyDown={(event) => {
+            if (event.key === 'Enter') addMember()
+          }} />
+          <button className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-semibold" onClick={addMember}>
+            <Plus size={17} />
+            Add person
+          </button>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {!teamMembers.length && <span className="rounded-lg border border-dashed border-slate-200 px-3 py-2 text-sm text-slate-500">No people added yet.</span>}
+          {teamMembers.map((member) => (
+            <span key={member} className="inline-flex items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700">
+              {member}
+              <button className="text-slate-400 hover:text-rose-600" onClick={() => removeMember(member)} aria-label={`Remove ${member}`}>x</button>
+            </span>
+          ))}
+        </div>
+        <div className="mt-5 grid gap-3 md:grid-cols-[1fr_180px_160px_auto]">
           <input className="erp-input" placeholder="Add a task" value={title} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Enter') addTodo()
           }} />
+          <select className="erp-input" value={assignee} onChange={(event) => setAssignee(event.target.value)}>
+            <option value="">Unassigned</option>
+            {teamMembers.map((member) => <option key={member} value={member}>{member}</option>)}
+          </select>
           <select className="erp-input" value={cadence} onChange={(event) => setCadence(event.target.value as 'Daily' | 'Weekly')}>
             <option>Daily</option>
             <option>Weekly</option>
@@ -643,14 +717,27 @@ function TodoAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData
 
       <section className="panel overflow-hidden">
         <div className="border-b border-slate-200 p-5">
-          <h2 className="section-title">Active tasks</h2>
+          <h2 className="section-title">Assigned work</h2>
           <p className="section-subtitle">{activeTodos.length ? `${activeTodos.length} task${activeTodos.length === 1 ? '' : 's'} pending` : 'Nothing pending right now.'}</p>
         </div>
-        <div className="divide-y divide-slate-200">
+        <div className="grid gap-4 p-4 lg:grid-cols-2">
           {!activeTodos.length && <p className="p-5 text-sm text-slate-500">Add a task above to start the checklist.</p>}
-          {activeTodos.map((todo) => (
-            <TodoRow key={todo.id} todo={todo} onCheck={() => completeTodo(todo)} />
-          ))}
+          {[...teamMembers, 'Unassigned'].map((member) => {
+            const memberTodos = activeTodos.filter((todo) => (todo.assignee || 'Unassigned') === member)
+            if (!memberTodos.length) return null
+            return (
+              <div key={member} className="overflow-hidden rounded-lg border border-slate-200">
+                <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                  <p className="text-sm font-semibold">{member}</p>
+                </div>
+                <div className="divide-y divide-slate-200">
+                  {memberTodos.map((todo) => (
+                    <TodoRow key={todo.id} todo={todo} onCheck={() => completeTodo(todo)} />
+                  ))}
+                </div>
+              </div>
+            )
+          })}
         </div>
       </section>
 
@@ -679,7 +766,7 @@ function TodoRow({ todo, onCheck, completed = false }: { todo: TodoItem; onCheck
         </button>
         <div className="min-w-0">
           <p className={`truncate text-sm font-semibold ${completed ? 'line-through' : ''}`}>{todo.title}</p>
-          <p className="mt-1 text-xs font-medium text-slate-500">{todo.cadence} task</p>
+          <p className="mt-1 text-xs font-medium text-slate-500">{todo.assignee || 'Unassigned'} - {todo.cadence} task</p>
         </div>
       </div>
       <span className={`rounded-md px-2 py-1 text-xs font-semibold ${completed ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
@@ -690,198 +777,161 @@ function TodoRow({ todo, onCheck, completed = false }: { todo: TodoItem; onCheck
 }
 
 function ClientNotesAdmin({ data, saveData }: { data: AppData; saveData: (data: AppData, action?: string) => Promise<void> }) {
-  const [selectedClientId, setSelectedClientId] = useState(data.clients[0]?.id ?? '')
-  const [title, setTitle] = useState('')
-  const [details, setDetails] = useState('')
-  const [editingId, setEditingId] = useState('')
-  const [editDraft, setEditDraft] = useState({ title: '', details: '' })
-  const selectedClient = data.clients.find((client) => client.id === selectedClientId) ?? data.clients[0]
-  const selectedNotes = data.clientNotes
-    .filter((note) => note.clientId === selectedClient?.id)
-    .sort((first, second) => {
-      if (Boolean(first.completedAt) !== Boolean(second.completedAt)) return first.completedAt ? 1 : -1
-      return new Date(second.updatedAt || second.createdAt).getTime() - new Date(first.updatedAt || first.createdAt).getTime()
-    })
-  const activeNotes = selectedNotes.filter((note) => !note.completedAt)
-  const completedNotes = selectedNotes.filter((note) => note.completedAt)
+  const [clientName, setClientName] = useState('')
+  const [notes, setNotes] = useState('')
+  const sortedClientNotes = [...data.clientNotes].sort((first, second) => new Date(second.updatedAt || second.createdAt).getTime() - new Date(first.updatedAt || first.createdAt).getTime())
 
-  useEffect(() => {
-    if (!selectedClientId && data.clients[0]?.id) setSelectedClientId(data.clients[0].id)
-  }, [data.clients, selectedClientId])
-
-  async function addNote() {
-    if (!selectedClient) return
-    const cleanTitle = title.trim()
-    const cleanDetails = details.trim()
-    if (!cleanTitle && !cleanDetails) return
+  async function addClientNote() {
+    const cleanName = clientName.trim()
+    if (!cleanName) return
     const now = new Date().toISOString()
     const note: ClientNote = {
       id: `client-note-${Date.now()}`,
-      clientId: selectedClient.id,
-      title: cleanTitle || 'Untitled note',
-      details: cleanDetails,
+      clientName: cleanName,
+      tasks: [],
+      notes: notes.trim(),
       createdAt: now,
       updatedAt: now,
     }
     await saveData({ ...data, clientNotes: [note, ...data.clientNotes] }, 'savePortalState')
-    setTitle('')
-    setDetails('')
+    setClientName('')
+    setNotes('')
   }
 
-  async function toggleNote(note: ClientNote) {
-    const updated: ClientNote = {
-      ...note,
-      completedAt: note.completedAt ? undefined : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
+  async function updateClientNote(note: ClientNote, patch: Partial<ClientNote>) {
+    const updated: ClientNote = { ...note, ...patch, updatedAt: new Date().toISOString() }
     await saveData({ ...data, clientNotes: data.clientNotes.map((item) => item.id === note.id ? updated : item) }, 'savePortalState')
   }
 
-  function startEditing(note: ClientNote) {
-    setEditingId(note.id)
-    setEditDraft({ title: note.title, details: note.details })
+  async function addTask(note: ClientNote, title: string) {
+    const cleanTitle = title.trim()
+    if (!cleanTitle) return
+    const task: ClientTask = { id: `client-task-${Date.now()}`, title: cleanTitle }
+    await updateClientNote(note, { tasks: [task, ...(note.tasks || [])] })
   }
 
-  async function saveNote(note: ClientNote) {
-    const updated: ClientNote = {
-      ...note,
-      title: editDraft.title.trim() || 'Untitled note',
-      details: editDraft.details.trim(),
-      updatedAt: new Date().toISOString(),
-    }
-    await saveData({ ...data, clientNotes: data.clientNotes.map((item) => item.id === note.id ? updated : item) }, 'savePortalState')
-    setEditingId('')
+  async function toggleTask(note: ClientNote, task: ClientTask) {
+    await updateClientNote(note, {
+      tasks: (note.tasks || []).map((item) => item.id === task.id ? { ...item, completedAt: item.completedAt ? undefined : new Date().toISOString() } : item),
+    })
   }
 
-  async function deleteNote(note: ClientNote) {
-    if (!window.confirm(`Delete note "${note.title}"?`)) return
+  async function deleteTask(note: ClientNote, task: ClientTask) {
+    await updateClientNote(note, { tasks: (note.tasks || []).filter((item) => item.id !== task.id) })
+  }
+
+  async function deleteClientNote(note: ClientNote) {
+    if (!window.confirm(`Delete "${note.clientName}" from client notes?`)) return
     await saveData({ ...data, clientNotes: data.clientNotes.filter((item) => item.id !== note.id) }, 'savePortalState')
-    if (editingId === note.id) setEditingId('')
   }
 
   return (
     <div className="space-y-6">
       <section className="panel p-5">
         <h2 className="section-title">Client notes</h2>
-        <p className="section-subtitle">Keep a separate editable checklist for each client.</p>
-        <div className="mt-5 grid gap-3 lg:grid-cols-[260px_1fr]">
-          <select className="erp-input" value={selectedClient?.id ?? ''} onChange={(event) => setSelectedClientId(event.target.value)}>
-            {!data.clients.length && <option value="">No clients yet</option>}
-            {data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
-          </select>
-          <input className="erp-input" placeholder="Note title / task" value={title} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => {
-            if (event.key === 'Enter') addNote()
+        <p className="section-subtitle">Add clients manually here. This list is separate from the ERP client login list.</p>
+        <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_auto]">
+          <input className="erp-input" placeholder="Client name" value={clientName} onChange={(event) => setClientName(event.target.value)} onKeyDown={(event) => {
+            if (event.key === 'Enter') addClientNote()
           }} />
-          <textarea className="erp-input min-h-28 lg:col-span-2" placeholder="Details, follow-up points, internal reminders, or work checklist" value={details} onChange={(event) => setDetails(event.target.value)} />
+          <button className="flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300" onClick={addClientNote} disabled={!clientName.trim()}>
+            <Plus size={17} />
+            Add client
+          </button>
+          <textarea className="erp-input min-h-28 lg:col-span-2" placeholder="Notes section" value={notes} onChange={(event) => setNotes(event.target.value)} />
         </div>
-        <button className="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300" onClick={addNote} disabled={!selectedClient}>
-          <Plus size={17} />
-          Add note
-        </button>
       </section>
 
-      <section className="panel overflow-hidden">
-        <div className="border-b border-slate-200 p-5">
-          <h2 className="section-title">{selectedClient ? `${selectedClient.name} notes` : 'No client selected'}</h2>
-          <p className="section-subtitle">{selectedClient ? `${activeNotes.length} active, ${completedNotes.length} completed` : 'Create a client before adding notes.'}</p>
-        </div>
-        <div className="divide-y divide-slate-200">
-          {!selectedNotes.length && <p className="p-5 text-sm text-slate-500">No notes added for this client yet.</p>}
-          {activeNotes.map((note) => (
-            <ClientNoteRow
-              key={note.id}
-              note={note}
-              editing={editingId === note.id}
-              editDraft={editDraft}
-              setEditDraft={setEditDraft}
-              onToggle={() => toggleNote(note)}
-              onEdit={() => startEditing(note)}
-              onSave={() => saveNote(note)}
-              onCancel={() => setEditingId('')}
-              onDelete={() => deleteNote(note)}
-            />
-          ))}
-          {completedNotes.map((note) => (
-            <ClientNoteRow
-              key={note.id}
-              note={note}
-              editing={editingId === note.id}
-              editDraft={editDraft}
-              setEditDraft={setEditDraft}
-              onToggle={() => toggleNote(note)}
-              onEdit={() => startEditing(note)}
-              onSave={() => saveNote(note)}
-              onCancel={() => setEditingId('')}
-              onDelete={() => deleteNote(note)}
-              completed
-            />
-          ))}
-        </div>
-      </section>
+      <div className="grid gap-4 xl:grid-cols-2">
+        {!sortedClientNotes.length && <section className="panel p-5 text-sm text-slate-500">No manual client notes yet.</section>}
+        {sortedClientNotes.map((note) => (
+          <ClientNoteCard
+            key={note.id}
+            note={note}
+            onUpdate={updateClientNote}
+            onAddTask={addTask}
+            onToggleTask={toggleTask}
+            onDeleteTask={deleteTask}
+            onDeleteClient={deleteClientNote}
+          />
+        ))}
+      </div>
     </div>
   )
 }
 
-function ClientNoteRow({
+function ClientNoteCard({
   note,
-  editing,
-  editDraft,
-  setEditDraft,
-  onToggle,
-  onEdit,
-  onSave,
-  onCancel,
-  onDelete,
-  completed = false,
+  onUpdate,
+  onAddTask,
+  onToggleTask,
+  onDeleteTask,
+  onDeleteClient,
 }: {
   note: ClientNote
-  editing: boolean
-  editDraft: { title: string; details: string }
-  setEditDraft: (value: { title: string; details: string }) => void
-  onToggle: () => void
-  onEdit: () => void
-  onSave: () => void
-  onCancel: () => void
-  onDelete: () => void
-  completed?: boolean
+  onUpdate: (note: ClientNote, patch: Partial<ClientNote>) => void
+  onAddTask: (note: ClientNote, title: string) => void
+  onToggleTask: (note: ClientNote, task: ClientTask) => void
+  onDeleteTask: (note: ClientNote, task: ClientTask) => void
+  onDeleteClient: (note: ClientNote) => void
 }) {
+  const activeTasks = (note.tasks || []).filter((task) => !task.completedAt)
+  const completedTasks = (note.tasks || []).filter((task) => task.completedAt)
+  const [localTask, setLocalTask] = useState('')
+
+  async function submitTask() {
+    await onAddTask(note, localTask)
+    setLocalTask('')
+  }
+
   return (
-    <div className={`bg-white p-4 ${completed ? 'text-slate-400' : 'text-slate-800'}`}>
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 flex-1 gap-3">
-          <button className={`mt-1 grid size-9 shrink-0 place-items-center rounded-lg border ${completed ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 bg-white text-slate-500 hover:border-slate-950 hover:text-slate-950'}`} onClick={onToggle} aria-label={completed ? 'Mark note active' : 'Mark note complete'}>
-            {completed && <Check size={17} />}
+    <section className="panel overflow-hidden">
+      <div className="border-b border-slate-200 p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">Client name</p>
+            <input className="erp-input w-full font-semibold" value={note.clientName} onChange={(event) => onUpdate(note, { clientName: event.target.value })} />
+          </div>
+          <button className="grid size-10 shrink-0 place-items-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700" onClick={() => onDeleteClient(note)} aria-label="Delete client notes">
+            <Trash2 size={17} />
           </button>
-          {editing ? (
-            <div className="min-w-0 flex-1 space-y-3">
-              <input className="erp-input w-full" value={editDraft.title} onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })} />
-              <textarea className="erp-input min-h-28 w-full" value={editDraft.details} onChange={(event) => setEditDraft({ ...editDraft, details: event.target.value })} />
-            </div>
-          ) : (
-            <div className="min-w-0 flex-1">
-              <p className={`text-sm font-semibold ${completed ? 'line-through' : ''}`}>{note.title}</p>
-              <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-500">{note.details || 'No details added.'}</p>
-              <p className="mt-2 text-xs font-medium text-slate-400">Updated {new Date(note.updatedAt || note.createdAt).toLocaleDateString('en-IN')}</p>
-            </div>
-          )}
-        </div>
-        <div className="flex shrink-0 gap-2 sm:justify-end">
-          {editing ? (
-            <>
-              <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold" onClick={onCancel}>Cancel</button>
-              <button className="rounded-lg bg-slate-950 px-3 py-2 text-xs font-semibold text-white" onClick={onSave}>Save</button>
-            </>
-          ) : (
-            <>
-              <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold" onClick={onEdit}>Edit</button>
-              <button className="grid size-9 place-items-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700" onClick={onDelete} aria-label="Delete note">
-                <Trash2 size={16} />
-              </button>
-            </>
-          )}
         </div>
       </div>
-    </div>
+
+      <div className="space-y-5 p-5">
+        <div>
+          <h3 className="text-sm font-semibold">To-do list for that client</h3>
+          <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto]">
+            <input className="erp-input" placeholder="Add task for this client" value={localTask} onChange={(event) => setLocalTask(event.target.value)} onKeyDown={(event) => {
+              if (event.key === 'Enter') submitTask()
+            }} />
+            <button className="flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white" onClick={submitTask}>
+              <Plus size={17} />
+              Add task
+            </button>
+          </div>
+          <div className="mt-3 overflow-hidden rounded-lg border border-slate-200">
+            {[...activeTasks, ...completedTasks].map((task) => (
+              <div key={task.id} className={`flex items-center justify-between gap-3 border-b border-slate-100 p-3 last:border-b-0 ${task.completedAt ? 'bg-slate-50 text-slate-400' : 'bg-white text-slate-800'}`}>
+                <button className={`grid size-8 shrink-0 place-items-center rounded-lg border ${task.completedAt ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 text-slate-500'}`} onClick={() => onToggleTask(note, task)} aria-label={task.completedAt ? 'Restore client task' : 'Complete client task'}>
+                  {task.completedAt && <Check size={16} />}
+                </button>
+                <p className={`min-w-0 flex-1 text-sm font-semibold ${task.completedAt ? 'line-through' : ''}`}>{task.title}</p>
+                <button className="grid size-8 shrink-0 place-items-center rounded-lg text-rose-600 hover:bg-rose-50" onClick={() => onDeleteTask(note, task)} aria-label="Delete client task">
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
+            {!note.tasks.length && <p className="p-4 text-sm text-slate-500">No tasks added for this client.</p>}
+          </div>
+        </div>
+
+        <div>
+          <h3 className="text-sm font-semibold">Notes section</h3>
+          <textarea className="erp-input mt-3 min-h-36 w-full" placeholder="Write notes for this client" value={note.notes} onChange={(event) => onUpdate(note, { notes: event.target.value })} />
+        </div>
+      </div>
+    </section>
   )
 }
 
@@ -1216,10 +1266,10 @@ function AnalyticsSetup() {
   }, [])
 
   const setupItems = [
-    'GA4 numeric Property ID. This is different from G-VKS2FSDLN3 and is found in Google Analytics Admin > Property details.',
-    'A Google Cloud service account JSON with Analytics Data API enabled.',
-    'Add the service account email as Viewer in Google Analytics property access management.',
-    'Add GA_PROPERTY_ID, GA_CLIENT_EMAIL, and GA_PRIVATE_KEY in Vercel environment variables.',
+    'GA_PROPERTY_ID must be set to the GA4 numeric property ID for webstra.co.',
+    'GA_OAUTH_CLIENT_ID and GA_OAUTH_CLIENT_SECRET must come from the Analytics OAuth client.',
+    'GA_OAUTH_REFRESH_TOKEN must be a valid Google Analytics readonly refresh token.',
+    'If this panel shows invalid_grant, the refresh token was revoked or expired and must be replaced in Webstra Vercel.',
   ]
 
   return (
@@ -1248,7 +1298,9 @@ function AnalyticsSetup() {
       )}
       <div className="panel p-5">
         <h2 className="section-title">{analytics?.ok ? 'Connection details' : 'Needed to make this live'}</h2>
-        {analytics?.error && <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{analytics.error}</p>}
+        {analytics?.error && <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">
+          {analytics.error === 'invalid_grant' ? 'Google Analytics token is invalid. Replace GA_OAUTH_REFRESH_TOKEN in Webstra Vercel with a fresh token.' : analytics.error}
+        </p>}
         {analytics?.missing?.length ? <p className="mt-2 text-sm text-slate-500">Missing Vercel variables: {analytics.missing.join(', ')}</p> : null}
         <div className="mt-5 grid gap-3">
           {setupItems.map((item) => (

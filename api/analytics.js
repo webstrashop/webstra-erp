@@ -135,6 +135,12 @@ export default async function handler(request, response) {
       conversions: rows(conversions).map((row) => ({ event: row.dimensions[0] || '(not set)', conversions: row.metrics[0] || 0, events: row.metrics[1] || 0 })),
     })
   } catch (error) {
-    response.status(200).json({ ok: false, error: error.message || 'Google Analytics request failed' })
+    const message = error.message || 'Google Analytics request failed'
+    response.status(200).json({
+      ok: false,
+      error: message,
+      tokenExpired: /invalid_grant/i.test(message),
+      propertyId,
+    })
   }
 }
